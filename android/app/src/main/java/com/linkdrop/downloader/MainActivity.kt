@@ -3,6 +3,7 @@ package com.linkdrop.downloader
 import android.Manifest
 import android.app.NotificationManager
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +11,7 @@ import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.RadioButton
@@ -30,6 +32,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
@@ -69,6 +73,16 @@ class MainActivity : AppCompatActivity() {
         requestInitialPermissions()
         setupUi()
         handleIncomingIntent(intent)
+
+        // Quietly keep on-device yt-dlp engine initialized & up to date
+        lifecycleScope.launch(Dispatchers.IO) {
+            LinkDropApp.ensureEngineReady(applicationContext)
+            try {
+                YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
+            } catch (_: Exception) {
+                // Offline or already up to date
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -79,6 +93,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestInitialPermissions() {
         val needed = mutableListOf<String>()
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
@@ -95,11 +110,22 @@ class MainActivity : AppCompatActivity() {
             ) {
                 needed.add(Manifest.permission.READ_MEDIA_AUDIO)
             }
-        } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        } else {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 != PackageManager.PERMISSION_GRANTED
             ) {
                 needed.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
         }
 
@@ -199,38 +225,107 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun startNativeDownload(url: String, preset: FormatPreset) {
-        if (!LinkDropApp.engineReady) {
-            showStatus("ডাউনলোড ইঞ্জিন তৈরি হয়নি। অ্যাপটি আবার ওপেন করুন।", isError = true)
-            return
+    private fun saveToPublicMediaStore(sourceFile: File, isAudio: Boolean, ext: String): String? {
+        val cleanName = sourceFile.nameWithoutExtension
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(80)
+            .ifBlank { "LinkDrop_${System.currentTimeMillis()}" }
+        val finalDisplayName = "$cleanName.$ext"
+
+        val mimeType = when (ext.lowercase()) {
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "webm" -> if (isAudio) "audio/webm" else "video/webm"
+            else -> "video/mp4"
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = if (isAudio) {
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+
+            val relativeDir = if (isAudio) {
+                "${Environment.DIRECTORY_MUSIC}/LinkDrop"
+            } else {
+                "${Environment.DIRECTORY_MOVIES}/LinkDrop"
+            }
+
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, finalDisplayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+
+            val resolver = contentResolver
+            val itemUri = resolver.insert(collection, values) ?: return null
+
+            return try {
+                resolver.openOutputStream(itemUri)?.use { out ->
+                    FileInputStream(sourceFile).use { input ->
+                        input.copyTo(out)
+                    }
+                } ?: return null
+
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(itemUri, values, null, null)
+                finalDisplayName
+            } catch (_: Exception) {
+                resolver.delete(itemUri, null, null)
+                null
+            }
+        } else {
+            val publicDir = File(
+                Environment.getExternalStoragePublicDirectory(
+                    if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
+                ),
+                "LinkDrop"
+            )
+            if (!publicDir.exists()) publicDir.mkdirs()
+            val destFile = File(publicDir, finalDisplayName)
+            FileInputStream(sourceFile).use { input ->
+                FileOutputStream(destFile).use { out ->
+                    input.copyTo(out)
+                }
+            }
+            MediaScannerConnection.scanFile(
+                this,
+                arrayOf(destFile.absolutePath),
+                arrayOf(mimeType),
+                null
+            )
+            return destFile.name
+        }
+    }
+
+    private fun startNativeDownload(url: String, preset: FormatPreset) {
         isBusy = true
         binding.btnDownload.isEnabled = false
         binding.progressBar.visibility = View.VISIBLE
         binding.progressBar.progress = 0
-        showStatus("ডাউনলোড শুরু হচ্ছে...", isError = false)
-
-        val targetDir = if (preset.isAudio) {
-            File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-                "LinkDrop"
-            )
-        } else {
-            File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                "LinkDrop"
-            )
-        }
-        if (!targetDir.exists()) targetDir.mkdirs()
+        showStatus("অ্যাপের ভেতরে ডাউনলোড হচ্ছে...", isError = false)
 
         lifecycleScope.launch {
+            // Download inside app private cache first (never fails with Scoped Storage errors)
+            val tempDir = File(cacheDir, "linkdrop_tmp_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+
             try {
-                val downloadedFile = withContext(Dispatchers.IO) {
+                val savedDisplayName = withContext(Dispatchers.IO) {
+                    val ready = LinkDropApp.ensureEngineReady(applicationContext)
+                    if (!ready) {
+                        throw IllegalStateException("Engine initialization failed")
+                    }
+
                     val request = YoutubeDLRequest(url).apply {
                         addOption("--no-playlist")
+                        addOption("--no-mtime")
                         addOption("-f", preset.formatSelector)
-                        addOption("-o", "${targetDir.absolutePath}/%(title).80s.%(ext)s")
+                        addOption("-o", "${tempDir.absolutePath}/%(title).80s.%(ext)s")
                         if (preset.isAudio) {
                             addOption("-x")
                             addOption("--audio-format", preset.ext)
@@ -247,25 +342,24 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
-                    targetDir.listFiles()?.maxByOrNull { it.lastModified() }
+                    val tempFile = tempDir.listFiles()
+                        ?.filter { it.isFile && it.length() > 1024 }
+                        ?.maxByOrNull { it.lastModified() }
+                        ?: throw IllegalStateException("ফাইল তৈরি হয়নি।")
+
+                    val ext = tempFile.extension.ifBlank { preset.ext }
+                    saveToPublicMediaStore(tempFile, preset.isAudio, ext)
+                        ?: throw IllegalStateException("গ্যালারিতে সেভ করা যায়নি।")
                 }
 
-                if (downloadedFile != null && downloadedFile.exists()) {
-                    MediaScannerConnection.scanFile(
-                        this@MainActivity,
-                        arrayOf(downloadedFile.absolutePath),
-                        null,
-                        null
-                    )
-                    sendNotification(downloadedFile.name)
-                    showStatus("ডাউনলোড সম্পন্ন হয়েছে: ${downloadedFile.name}", isError = false)
-                    showCompletionDialog(downloadedFile.name)
-                } else {
-                    showStatus("ডাউনলোড সম্পন্ন হয়নি। আবার চেষ্টা করুন।", isError = true)
-                }
+                sendNotification(savedDisplayName)
+                showStatus("সেভ সম্পন্ন: $savedDisplayName", isError = false)
+                showCompletionDialog(savedDisplayName)
             } catch (e: Exception) {
-                showStatus("এই লিংকটি ডাউনলোড করা যায়নি। আবার চেষ্টা করুন।", isError = true)
+                val detail = e.localizedMessage?.take(140) ?: "অজানা সমস্যা"
+                showStatus("ডাউনলোড করা যায়নি: $detail", isError = true)
             } finally {
+                tempDir.deleteRecursively()
                 isBusy = false
                 binding.btnDownload.isEnabled = true
                 binding.progressBar.visibility = View.GONE
@@ -286,8 +380,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showCompletionDialog(fileName: String) {
         AlertDialog.Builder(this)
-            .setTitle("ডাউনলোড শুরু হয়েছে!")
-            .setMessage("ফাইলটি আপনার গ্যালারি/মিডিয়া ফোল্ডারে সেভ হয়েছে:\n$fileName")
+            .setTitle("ডাউনলোড সম্পন্ন!")
+            .setMessage("ফাইলটি আপনার ফোনের গ্যালারি/মিডিয়া ফোল্ডারে সেভ হয়েছে:\n$fileName")
             .setPositiveButton("ঠিক আছে", null)
             .show()
     }

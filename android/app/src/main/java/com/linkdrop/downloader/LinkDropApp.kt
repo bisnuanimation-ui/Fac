@@ -3,6 +3,7 @@ package com.linkdrop.downloader
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Context
 import android.os.Build
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -11,21 +12,28 @@ class LinkDropApp : Application() {
 
     companion object {
         const val DOWNLOAD_CHANNEL_ID = "linkdrop_downloads"
+
         @Volatile
-        var engineReady: Boolean = false
-            private set
+        private var initialized = false
+
+        @Synchronized
+        fun ensureEngineReady(context: Context): Boolean {
+            if (initialized) return true
+            return try {
+                YoutubeDL.getInstance().init(context.applicationContext)
+                FFmpeg.getInstance().init(context.applicationContext)
+                initialized = true
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        try {
-            YoutubeDL.getInstance().init(this)
-            FFmpeg.getInstance().init(this)
-            engineReady = true
-        } catch (_: Exception) {
-            engineReady = false
-        }
+        ensureEngineReady(this)
     }
 
     private fun createNotificationChannel() {
