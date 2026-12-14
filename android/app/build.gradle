@@ -11,8 +11,8 @@ android {
         applicationId "com.localdownloader.app"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "1.0.0"
+        versionCode project.hasProperty('appVersionCode') ? project.property('appVersionCode').toInteger() : 1
+        versionName project.hasProperty('appVersionName') ? project.property('appVersionName').toString() : "1.0.0"
 
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a'

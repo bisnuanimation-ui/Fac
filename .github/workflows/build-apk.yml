@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -39,10 +42,27 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: |
+          gradle assembleDebug --no-daemon \
+            -PappVersionCode=${{ github.run_number }} \
+            -PappVersionName=1.0.${{ github.run_number }}
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/local-downloader.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: local-downloader-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/debug/local-downloader.apk
+
+      - name: Publish public GitHub Release for in-app auto-update
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: local downloader 1.0.${{ github.run_number }}
+          body: |
+            VERSION_CODE=${{ github.run_number }}
+            Automatic release built by GitHub Actions.
+          make_latest: true
+          files: android/app/build/outputs/apk/debug/local-downloader.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

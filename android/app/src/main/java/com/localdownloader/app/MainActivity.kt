@@ -68,8 +68,9 @@ class MainActivity : AppCompatActivity() {
         loadRemoteConfig()
         handleIncomingIntent(intent)
 
-        // Quietly keep embedded yt-dlp engine updated in background
+        // Quietly check for app updates and keep embedded yt-dlp engine updated
         lifecycleScope.launch(Dispatchers.IO) {
+            AppUpdateManager.checkForUpdates(applicationContext)
             LocalDownloaderApp.ensureEngineReady(applicationContext)
             try {
                 YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
