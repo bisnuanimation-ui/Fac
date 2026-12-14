@@ -7,16 +7,24 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import com.localdownloader.app.R
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+
+data class UpdateInfo(
+    val versionCode: Long,
+    val versionLabel: String,
+    val apkUrl: String
+)
 
 object AppUpdateManager {
 
     private const val RELEASES_LATEST_API =
         "https://api.github.com/repos/bisnuanimation-ui/Fac/releases/latest"
+    private const val RELEASES_LIST_API =
+        "https://api.github.com/repos/bisnuanimation-ui/Fac/releases?per_page=1"
     private const val PREFS_NAME = "app_update_prefs"
     private const val KEY_LAST_NOTIFIED_VERSION = "last_notified_version_code"
     private const val UPDATE_PROMPT_NOTIF_ID = 5001
@@ -26,38 +34,80 @@ object AppUpdateManager {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    fun checkForUpdates(context: Context) {
+    fun checkForUpdates(
+        context: Context,
+        onUpdateAvailable: ((UpdateInfo) -> Unit)? = null
+    ) {
         try {
-            val req = Request.Builder()
-                .url(RELEASES_LATEST_API)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "local-downloader-android")
-                .build()
+            val releaseJson = fetchLatestReleaseJson() ?: return
 
-            httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return
-                val body = res.body?.string() ?: return
-                val json = JSONObject(body)
+            val tagName = releaseJson.optString("tag_name", "").trim()
+            val releaseBody = releaseJson.optString("body", "")
+            val remoteVersion = parseVersionCode(releaseBody, tagName) ?: return
+            val installedVersion = getInstalledVersionCode(context)
 
-                val tagName = json.optString("tag_name", "").trim()
-                val releaseBody = json.optString("body", "")
-                val remoteVersion = parseVersionCode(releaseBody, tagName) ?: return
-                val installedVersion = getInstalledVersionCode(context)
+            if (remoteVersion <= installedVersion) return
 
-                if (remoteVersion <= installedVersion) return
+            val apkUrl = findApkDownloadUrl(releaseJson) ?: return
+            val label = tagName.ifBlank { "v$remoteVersion" }
+            val info = UpdateInfo(
+                versionCode = remoteVersion,
+                versionLabel = label,
+                apkUrl = apkUrl
+            )
 
-                val apkUrl = findApkDownloadUrl(json) ?: return
+            // Always notify the active UI so an in-app update dialog can be shown
+            onUpdateAvailable?.invoke(info)
 
-                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val lastNotified = prefs.getLong(KEY_LAST_NOTIFIED_VERSION, 0L)
-                if (remoteVersion <= lastNotified) return
-
-                val label = tagName.ifBlank { "v$remoteVersion" }
+            // Also send the silent notification once per version
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lastNotified = prefs.getLong(KEY_LAST_NOTIFIED_VERSION, 0L)
+            if (remoteVersion > lastNotified) {
                 showUpdateNotification(context, remoteVersion, label, apkUrl)
                 prefs.edit().putLong(KEY_LAST_NOTIFIED_VERSION, remoteVersion).apply()
             }
         } catch (_: Exception) {
             // Offline or no public release yet — fail silently
+        }
+    }
+
+    private fun fetchLatestReleaseJson(): JSONObject? {
+        fetchJsonString(RELEASES_LATEST_API)?.let { body ->
+            return JSONObject(body)
+        }
+        // Fallback if latest release flag is missing
+        fetchJsonString(RELEASES_LIST_API)?.let { body ->
+            val arr = JSONArray(body)
+            if (arr.length() > 0) {
+                return arr.optJSONObject(0)
+            }
+        }
+        return null
+    }
+
+    private fun fetchJsonString(url: String): String? {
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "local-downloader-android")
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return null
+            return res.body?.string()
+        }
+    }
+
+    fun startUpdateDownload(context: Context, info: UpdateInfo) {
+        val downloadIntent = Intent(context, AppUpdateService::class.java).apply {
+            action = AppUpdateService.ACTION_DOWNLOAD_UPDATE
+            putExtra(AppUpdateService.EXTRA_APK_URL, info.apkUrl)
+            putExtra(AppUpdateService.EXTRA_VERSION_LABEL, info.versionLabel)
+        }
+        try {
+            context.startService(downloadIntent)
+        } catch (_: Exception) {
+            // Fallback for background restrictions
         }
     }
 

@@ -78,9 +78,27 @@ class MainActivity : AppCompatActivity() {
         loadRemoteConfig()
         handleIncomingIntent(intent)
 
-        // Quietly check for app updates and keep embedded yt-dlp engine updated
+        // Check for app updates and keep embedded yt-dlp engine updated
         lifecycleScope.launch(Dispatchers.IO) {
-            AppUpdateManager.checkForUpdates(applicationContext)
+            AppUpdateManager.checkForUpdates(applicationContext) { info ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Update available (${info.versionLabel})")
+                            .setMessage("A new version of local downloader is ready. Download and install it now?")
+                            .setPositiveButton("Update Now") { _, _ ->
+                                AppUpdateManager.startUpdateDownload(applicationContext, info)
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Downloading update...",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            .setNegativeButton("Later", null)
+                            .show()
+                    }
+                }
+            }
             LocalDownloaderApp.ensureEngineReady(applicationContext)
             try {
                 YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
