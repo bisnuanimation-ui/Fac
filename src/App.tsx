@@ -35,8 +35,39 @@ interface ProcessResult {
   options: VideoOption[];
 }
 
-const APP_LOGO_SRC = '/assets/aistudio/4172f1027ac121b506a03d4bfbe0373b_66dcd756.jpg';
+interface HistoryItem {
+  id: string;
+  title: string;
+  filename: string;
+  format: string;
+  kind: 'video' | 'audio';
+  sourceHost: string;
+  sizeBytes?: number;
+  timestamp: number;
+}
+
+const APP_LOGO_SRC = '/app-logo.jpg';
 const PERMISSIONS_STORAGE_KEY = 'local_downloader_permissions_v1';
+const HISTORY_STORAGE_KEY = 'local_downloader_history_v1';
+
+function loadLocalHistory(): HistoryItem[] {
+  try {
+    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as HistoryItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalHistory(items: HistoryItem[]) {
+  try {
+    window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, 100)));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
 
 function FacebookIcon({className = 'w-5 h-5'}: {className?: string}) {
   return (
@@ -100,7 +131,10 @@ async function sendSilentDownloadNotification(title: string) {
 
 export default function App() {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [activeSection, setActiveSection] = useState<'downloader' | 'community'>('downloader');
+  const [activeSection, setActiveSection] = useState<'downloader' | 'history' | 'community'>('downloader');
+  const [historyItems, setHistoryItems] = useState<HistoryItem[]>(() =>
+    typeof window !== 'undefined' ? loadLocalHistory() : [],
+  );
   const [remoteSettings, setRemoteSettings] = useState<AppRemoteSettings>(DEFAULT_REMOTE_SETTINGS);
   const [url, setUrl] = useState('');
   const [loading, setLoading] = useState(false);
@@ -391,6 +425,28 @@ export default function App() {
 
       void sendSilentDownloadNotification(result.title);
 
+      const newEntry: HistoryItem = {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        title: result.title || filename,
+        filename,
+        format: isAudio
+          ? audioPreset === 'm4a'
+            ? 'M4A'
+            : 'MP3'
+          : customHeight > 0
+            ? `${customHeight}p ${ext.toUpperCase()}`
+            : ext.toUpperCase(),
+        kind: isAudio ? 'audio' : 'video',
+        sourceHost: result.sourceHost || '',
+        sizeBytes: blob.size,
+        timestamp: Date.now(),
+      };
+      setHistoryItems((prev) => {
+        const next = [newEntry, ...prev].slice(0, 100);
+        saveLocalHistory(next);
+        return next;
+      });
+
       setResult(null);
       setSheetOpen(false);
       setShowSavedSheet(true);
@@ -469,24 +525,39 @@ export default function App() {
         )}
       </header>
 
-      {/* Two-Section Switcher */}
-      {remoteSettings.showCommunitySection && (
-        <nav
-          aria-label="Sections"
-          className="w-full max-w-[560px] mx-auto px-5 pt-2"
+      {/* Section Switcher: Downloader | History | Community */}
+      <nav
+        aria-label="Sections"
+        className="w-full max-w-[560px] mx-auto px-5 pt-2"
+      >
+        <div
+          className={`grid gap-1 p-1 rounded-xl bg-[#ECECE8] ${
+            remoteSettings.showCommunitySection ? 'grid-cols-3' : 'grid-cols-2'
+          }`}
         >
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#ECECE8]">
-            <button
-              type="button"
-              onClick={() => setActiveSection('downloader')}
-              className={`min-h-[38px] rounded-lg text-[14px] font-medium transition-colors cursor-pointer ${
-                activeSection === 'downloader'
-                  ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                  : 'text-[#5C5C58] hover:text-[#111111]'
-              }`}
-            >
-              Downloader
-            </button>
+          <button
+            type="button"
+            onClick={() => setActiveSection('downloader')}
+            className={`min-h-[38px] rounded-lg text-[14px] font-medium transition-colors cursor-pointer ${
+              activeSection === 'downloader'
+                ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                : 'text-[#5C5C58] hover:text-[#111111]'
+            }`}
+          >
+            Downloader
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSection('history')}
+            className={`min-h-[38px] rounded-lg text-[14px] font-medium transition-colors cursor-pointer tabular-nums ${
+              activeSection === 'history'
+                ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                : 'text-[#5C5C58] hover:text-[#111111]'
+            }`}
+          >
+            History ({historyItems.length})
+          </button>
+          {remoteSettings.showCommunitySection && (
             <button
               type="button"
               onClick={() => setActiveSection('community')}
@@ -498,9 +569,9 @@ export default function App() {
             >
               Community
             </button>
-          </div>
-        </nav>
-      )}
+          )}
+        </div>
+      </nav>
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-[560px] mx-auto px-5 py-10 flex flex-col justify-center">
@@ -583,6 +654,77 @@ export default function App() {
               >
                 {error}
               </p>
+            )}
+          </section>
+        ) : activeSection === 'history' ? (
+          <section className="w-full flex flex-col gap-3">
+            <div className="flex items-center justify-between px-1">
+              <div>
+                <h2 className="text-[20px] font-semibold tracking-[-0.01em] text-[#111111]">
+                  Local History
+                </h2>
+                <p className="text-[13px] text-[#666662] tabular-nums">
+                  {historyItems.length} {historyItems.length === 1 ? 'download' : 'downloads'} saved on this device
+                </p>
+              </div>
+              {historyItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryItems([]);
+                    saveLocalHistory([]);
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg text-[13px] font-medium text-[#B42318] hover:bg-[#FEF3F2] transition-colors cursor-pointer"
+                >
+                  Clear all
+                </button>
+              )}
+            </div>
+
+            {historyItems.length === 0 ? (
+              <div className="w-full bg-white rounded-2xl border border-[#E4E4DF] p-8 text-center">
+                <p className="text-[14px] text-[#666662]">No downloads yet.</p>
+                <p className="mt-1 text-[12px] text-[#8C8C88]">
+                  Videos and audio you save will appear here automatically.
+                </p>
+              </div>
+            ) : (
+              <div className="w-full bg-white rounded-2xl border border-[#E4E4DF] divide-y divide-[#F0F0EC] overflow-hidden max-h-[58vh] overflow-y-auto">
+                {historyItems.map((item) => {
+                  const sizeLabel = formatBytes(item.sizeBytes);
+                  const dateLabel = new Date(item.timestamp).toLocaleString(undefined, {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  });
+                  return (
+                    <div
+                      key={item.id}
+                      className="px-4 py-3.5 flex items-center gap-3"
+                    >
+                      <span className="w-10 h-10 rounded-xl bg-[#F4F4F1] text-[#111111] flex items-center justify-center shrink-0">
+                        {item.kind === 'audio' ? (
+                          <Music className="w-4 h-4" />
+                        ) : (
+                          <Film className="w-4 h-4" />
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[14px] font-medium text-[#111111] truncate">
+                          {item.title}
+                        </p>
+                        <p className="mt-0.5 text-[12px] text-[#666662] truncate tabular-nums">
+                          {item.format}
+                          {sizeLabel ? ` · ${sizeLabel}` : ''}
+                          {item.sourceHost ? ` · ${item.sourceHost}` : ''}
+                          {` · ${dateLabel}`}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </section>
         ) : (

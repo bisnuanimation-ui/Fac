@@ -39,25 +39,34 @@
         android:usesCleartextTraffic="false"
         tools:targetApi="34">
 
+        <!-- Main App Launcher -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
 
-            <!-- Standard launcher -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
 
-            <!-- Handle shared URLs from YouTube, Facebook, Instagram, TikTok, browsers -->
+        <!-- Transparent Overlay Share Activity: floats ONLY the resolution sheet directly over Facebook/YouTube -->
+        <activity
+            android:name=".ShareOverlayActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.LocalDownloader.Translucent">
+
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
-
         </activity>
 
         <!-- Background download foreground service -->

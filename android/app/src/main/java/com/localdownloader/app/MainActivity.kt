@@ -84,6 +84,12 @@ class MainActivity : AppCompatActivity() {
         binding.switchBubble.setOnCheckedChangeListener(null)
         binding.switchBubble.isChecked = FloatingBubbleService.isRunning && canDrawOverlays()
         attachBubbleSwitchListener()
+        updateHistoryButtonLabel()
+    }
+
+    private fun updateHistoryButtonLabel() {
+        val count = DownloadHistoryManager.getAll(this).size
+        binding.btnHistory.text = "History ($count)"
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -175,7 +181,96 @@ class MainActivity : AppCompatActivity() {
             openExternalUrl(remoteSettings.telegramUrl)
         }
 
+        binding.btnHistory.setOnClickListener {
+            showHistorySheet()
+        }
+
         attachBubbleSwitchListener()
+    }
+
+    private fun showHistorySheet() {
+        val dialog = BottomSheetDialog(this)
+        val view = layoutInflater.inflate(R.layout.bottom_sheet_history, null)
+        dialog.setContentView(view)
+
+        val tvHeader = view.findViewById<TextView>(R.id.tvHistoryHeader)
+        val btnClear = view.findViewById<MaterialButton>(R.id.btnClearHistory)
+        val tvEmpty = view.findViewById<TextView>(R.id.tvHistoryEmpty)
+        val scrollHistory = view.findViewById<ScrollView>(R.id.scrollHistory)
+        val container = view.findViewById<LinearLayout>(R.id.layoutHistoryItems)
+
+        fun render() {
+            val items = DownloadHistoryManager.getAll(this)
+            tvHeader.text = "Local History (${items.size})"
+            binding.btnHistory.text = "History (${items.size})"
+            container.removeAllViews()
+
+            if (items.isEmpty()) {
+                tvEmpty.visibility = View.VISIBLE
+                scrollHistory.visibility = View.GONE
+                btnClear.visibility = View.GONE
+                return
+            }
+
+            tvEmpty.visibility = View.GONE
+            scrollHistory.visibility = View.VISIBLE
+            btnClear.visibility = View.VISIBLE
+
+            val dateFmt = java.text.SimpleDateFormat("dd MMM, hh:mm a", java.util.Locale.getDefault())
+            for (item in items) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, 18, 0, 18)
+                }
+                val titleView = TextView(this).apply {
+                    text = item.fileName
+                    textSize = 14f
+                    setTextColor(ContextCompat.getColor(context, R.color.ink_primary))
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+                val metaView = TextView(this).apply {
+                    val whenStr = if (item.timestampMs > 0L) {
+                        dateFmt.format(java.util.Date(item.timestampMs))
+                    } else {
+                        ""
+                    }
+                    text = listOfNotNull(
+                        item.formatLabel.takeIf { it.isNotBlank() },
+                        whenStr.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
+                    textSize = 12f
+                    setTextColor(ContextCompat.getColor(context, R.color.ink_secondary))
+                }
+                val divider = View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        1
+                    ).apply { topMargin = 14 }
+                    setBackgroundColor(ContextCompat.getColor(context, R.color.border_subtle))
+                }
+                row.addView(titleView)
+                row.addView(metaView)
+                container.addView(row)
+                container.addView(divider)
+            }
+        }
+
+        btnClear.setOnClickListener {
+            DownloadHistoryManager.clearAll(this)
+            render()
+        }
+
+        render()
+        val maxScrollPx = (resources.displayMetrics.heightPixels * 0.5f).toInt()
+        scrollHistory.post {
+            if (scrollHistory.height > maxScrollPx) {
+                scrollHistory.layoutParams = scrollHistory.layoutParams.apply {
+                    height = maxScrollPx
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun openExternalUrl(url: String) {
@@ -405,6 +500,7 @@ class MainActivity : AppCompatActivity() {
             putExtra(DownloadService.EXTRA_IS_AUDIO, option.isAudio)
             putExtra(DownloadService.EXTRA_EXT, option.ext)
             putExtra(DownloadService.EXTRA_AUDIO_QUALITY, option.audioQuality)
+            putExtra(DownloadService.EXTRA_LABEL, option.label)
         }
         ContextCompat.startForegroundService(this, serviceIntent)
         val confirmMsg = "Download started silently in background."
