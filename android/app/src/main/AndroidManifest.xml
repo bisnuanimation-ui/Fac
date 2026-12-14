@@ -28,12 +28,14 @@
         android:maxSdkVersion="32" />
 
     <application
-        android:name=".LinkDropApp"
+        android:name=".LocalDownloaderApp"
         android:allowBackup="true"
+        android:icon="@drawable/app_logo"
         android:label="@string/app_name"
         android:requestLegacyExternalStorage="true"
+        android:roundIcon="@drawable/app_logo"
         android:supportsRtl="true"
-        android:theme="@style/Theme.LinkDrop"
+        android:theme="@style/Theme.LocalDownloader"
         android:usesCleartextTraffic="false"
         tools:targetApi="34">
 
@@ -43,13 +45,13 @@
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
 
-            <!-- Launcher -->
+            <!-- Standard launcher -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Handle shared web URLs from YouTube, Facebook, TikTok, Instagram, browsers -->
+            <!-- Handle shared URLs from YouTube, Facebook, Instagram, TikTok, browsers -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

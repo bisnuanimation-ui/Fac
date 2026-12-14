@@ -3,14 +3,15 @@
     android:layout_width="56dp"
     android:layout_height="56dp"
     android:background="@drawable/bg_floating_bubble"
-    android:elevation="8dp">
+    android:elevation="8dp"
+    android:padding="10dp">
 
     <ImageView
         android:id="@+id/ivBubbleIcon"
-        android:layout_width="26dp"
-        android:layout_height="26dp"
-        android:layout_gravity="center"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
         android:contentDescription="@string/app_name"
-        android:src="@drawable/ic_download_bubble" />
+        android:scaleType="centerCrop"
+        android:src="@drawable/app_logo" />
 
 </FrameLayout>

@@ -403,16 +403,16 @@ function extractVideoCandidatesFromHtml(html: string, baseUrl: URL): {
   };
 
   // 1. OpenGraph / Twitter direct video meta tags
-  pushCandidate(extractMetaContent(html, 'property', 'og:video:secure_url'), 'HD ভিডিও');
-  pushCandidate(extractMetaContent(html, 'property', 'og:video:url'), 'ভিডিও');
-  pushCandidate(extractMetaContent(html, 'property', 'og:video'), 'ভিডিও');
-  pushCandidate(extractMetaContent(html, 'name', 'twitter:player:stream'), 'ভিডিও');
+  pushCandidate(extractMetaContent(html, 'property', 'og:video:secure_url'), 'HD Video');
+  pushCandidate(extractMetaContent(html, 'property', 'og:video:url'), 'Video');
+  pushCandidate(extractMetaContent(html, 'property', 'og:video'), 'Video');
+  pushCandidate(extractMetaContent(html, 'name', 'twitter:player:stream'), 'Video');
 
   // 2. HTML <video src="..."> and <source src="...">
   const videoTagRegex = /<video[^>]*src=["']([^"']+)["'][^>]*>/gi;
   let m: RegExpExecArray | null;
   while ((m = videoTagRegex.exec(html)) !== null) {
-    pushCandidate(m[1], 'ভিডিও');
+    pushCandidate(m[1], 'Video');
   }
 
   const sourceTagRegex = /<source[^>]*src=["']([^"']+)["'][^>]*>/gi;
@@ -420,7 +420,7 @@ function extractVideoCandidatesFromHtml(html: string, baseUrl: URL): {
     const tag = m[0];
     if (/type=["']audio\//i.test(tag)) continue;
     const typeMatch = tag.match(/type=["']video\/([a-z0-9]+)/i);
-    pushCandidate(m[1], options.length === 0 ? 'মূল ভিডিও' : `ফরম্যাট ${options.length + 1}`, typeMatch?.[1]);
+    pushCandidate(m[1], options.length === 0 ? 'Original Video' : `Format ${options.length + 1}`, typeMatch?.[1]);
   }
 
   // 3. Common JSON fields inside scripts (Facebook, Instagram, Twitter/X, TikTok, etc.)
@@ -435,8 +435,8 @@ function extractVideoCandidatesFromHtml(html: string, baseUrl: URL): {
     {regex: /"sd_src"\s*:\s*"([^"]+)"/gi, label: 'Fast (SD)'},
     {regex: /"downloadAddr"\s*:\s*"([^"]+)"/gi, label: 'High quality (MP4)'},
     {regex: /"playAddr"\s*:\s*"([^"]+)"/gi, label: 'Fast (MP4)'},
-    {regex: /"contentUrl"\s*:\s*"([^"]+\.(?:mp4|webm|mov)(?:[^"]*)?)"/gi, label: 'মূল ভিডিও'},
-    {regex: /"video_url"\s*:\s*"([^"]+)"/gi, label: 'ভিডিও'},
+    {regex: /"contentUrl"\s*:\s*"([^"]+\.(?:mp4|webm|mov)(?:[^"]*)?)"/gi, label: 'Original Video'},
+    {regex: /"video_url"\s*:\s*"([^"]+)"/gi, label: 'Video'},
   ];
 
   for (const {regex, label} of jsonPatterns) {
@@ -459,7 +459,7 @@ function extractVideoCandidatesFromHtml(html: string, baseUrl: URL): {
   if (options.length === 0) {
     const rawMediaRegex = /https?:\\?\/\\?\/[^"'<>\s\\]+(?:\.mp4|\.webm|\.mov)(?:\?[^"'<>\s\\]*)?/gi;
     while ((m = rawMediaRegex.exec(html)) !== null && options.length < 4) {
-      pushCandidate(m[0], options.length === 0 ? 'মূল ভিডিও' : `অপশন ${options.length + 1}`);
+      pushCandidate(m[0], options.length === 0 ? 'Original Video' : `Option ${options.length + 1}`);
     }
   }
 
@@ -504,7 +504,7 @@ interface YouTubePlayerResponse {
 }
 
 function qualityTierLabel(height?: number): string {
-  if (!height) return 'ভিডিও';
+  if (!height) return 'Video';
   if (height >= 2160) return `4K Ultra HD (${height}p)`;
   if (height >= 1440) return `2K Quad HD (${height}p)`;
   if (height >= 1080) return `Full HD (${height}p)`;
@@ -837,23 +837,23 @@ function extractTikTokFromHtml(html: string, baseUrl: URL): ProcessResult | null
 function getFriendlyErrorMessage(code: string): string {
   switch (code) {
     case 'INVALID_URL':
-      return 'সঠিক একটি ভিডিও লিংক দিন।';
+      return 'Please enter a valid video link.';
     case 'BLOCKED_URL':
-      return 'এই লিংকটি প্রসেস করা যাবে না।';
+      return 'This link cannot be processed.';
     case 'DNS_FAILED':
-      return 'লিংকের ঠিকানাটি খুঁজে পাওয়া যায়নি। লিংকটি ঠিক আছে কি না দেখুন।';
+      return 'Could not reach that address. Please check the link.';
     case 'TIMEOUT':
-      return 'সাইটটি উত্তর দিতে বেশি সময় নিচ্ছে। একটু পরে আবার চেষ্টা করুন।';
+      return 'The site took too long to respond. Please try again.';
     case 'FORBIDDEN':
-      return 'এই সাইটটি সরাসরি ভিডিও নিতে দিচ্ছে না। অন্য পাবলিক লিংক দিয়ে চেষ্টা করুন।';
+      return 'This site blocked direct access. Try another public link.';
     case 'NOT_FOUND':
-      return 'লিংকটিতে কোনো ভিডিও পাওয়া যায়নি বা এটি মুছে ফেলা হয়েছে।';
+      return 'No video was found at this link or it was removed.';
     case 'UNREACHABLE':
-      return 'সাইটটির সাথে সংযোগ করা যায়নি। একটু পরে আবার চেষ্টা করুন।';
+      return 'Could not connect to the site. Please try again.';
     case 'TOO_MANY_REDIRECTS':
-      return 'লিংকটি থেকে ভিডিও পাওয়া যায়নি।';
+      return 'Could not extract a video from this link.';
     default:
-      return 'এই লিংকটি থেকে সরাসরি ভিডিও পাওয়া যায়নি। অন্য একটি লিংক দিয়ে চেষ্টা করুন।';
+      return 'No direct video was found for this link. Try another one.';
   }
 }
 
@@ -884,8 +884,8 @@ async function startServer() {
         }
         res.status(422).json({
           error: botBlocked
-            ? 'YouTube ক্লাউড সার্ভার IP থেকে বট-চেক ("Sign in to confirm you’re not a bot") দেখাচ্ছে। মোবাইলের নিজস্ব নেটিভ Android APK থেকে চালালে সরাসরি আপনার ফোনের ইন্টারনেট দিয়ে ডাউনলোড করা যাবে।'
-            : 'এই YouTube ভিডিওটি থেকে সরাসরি MP4 লিংক পাওয়া যায়নি। অন্য একটি পাবলিক ভিডিও দিয়ে চেষ্টা করুন।',
+            ? 'YouTube is showing a bot check ("Sign in to confirm you’re not a bot") for cloud server IPs. Use the native Android APK to download directly over your phone connection.'
+            : 'Could not extract a direct MP4 link from this YouTube video. Try another public video.',
         });
         return;
       }
@@ -910,7 +910,7 @@ async function startServer() {
               {
                 url: finalUrl.toString(),
                 format: inferFormat(finalUrl.toString()),
-                label: 'মূল ভিডিও',
+                label: 'Original Video',
               },
             ],
           } satisfies ProcessResult);
@@ -945,7 +945,7 @@ async function startServer() {
             {
               url: finalUrl.toString(),
               format,
-              label: 'মূল ভিডিও',
+              label: 'Original Video',
               sizeBytes: Number.isFinite(sizeBytes) && (sizeBytes ?? 0) > 0 ? sizeBytes : undefined,
             },
           ],
@@ -969,7 +969,7 @@ async function startServer() {
 
       if (!extracted.options.length) {
         res.status(422).json({
-          error: 'এই লিংকটি থেকে সরাসরি ডাউনলোডযোগ্য ভিডিও পাওয়া যায়নি।',
+          error: 'No downloadable video was found for this link.',
         });
         return;
       }
@@ -1147,7 +1147,7 @@ async function startServer() {
         if (needsFfmpegAudioConvert || needsFfmpegVideoScale) {
           if (!res.headersSent) {
             res.status(422).json({
-              error: 'ফরম্যাট রূপান্তর করা যায়নি। মূল ফরম্যাটে ডাউনলোড করে চেষ্টা করুন।',
+              error: 'Format conversion failed. Try downloading the original format.',
             });
           }
           return;
@@ -1186,7 +1186,7 @@ async function startServer() {
         rawContentType.startsWith('image/')
       ) {
         await response.body.cancel().catch(() => {});
-        res.status(422).json({error: 'এই লিংকটিতে সরাসরি ভিডিও ফাইল পাওয়া যায়নি। অন্য লিংক দিয়ে চেষ্টা করুন।'});
+        res.status(422).json({error: 'No direct video file was found at this link. Try another link.'});
         return;
       }
 
@@ -1194,7 +1194,7 @@ async function startServer() {
       const firstRead = await reader.read();
       if (firstRead.done || !firstRead.value || firstRead.value.byteLength === 0) {
         await reader.cancel().catch(() => {});
-        res.status(422).json({error: 'ভিডিও ফাইলটি খালি বা পাওয়া যায়নি।'});
+        res.status(422).json({error: 'The video file is empty or unavailable.'});
         return;
       }
 
@@ -1209,7 +1209,7 @@ async function startServer() {
 
       if (looksLikeErrorPayload) {
         await reader.cancel().catch(() => {});
-        res.status(422).json({error: 'এই লিংকটি থেকে আসল ভিডিও ফাইল ডাউনলোড করা যায়নি।'});
+        res.status(422).json({error: 'Could not download a valid video file from this link.'});
         return;
       }
 

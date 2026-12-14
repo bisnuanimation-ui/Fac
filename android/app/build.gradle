@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace 'com.linkdrop.downloader'
+    namespace 'com.localdownloader.app'
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.linkdrop.downloader"
+        applicationId "com.localdownloader.app"
         minSdk 24
         targetSdk 34
         versionCode 1

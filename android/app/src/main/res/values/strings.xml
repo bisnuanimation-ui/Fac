@@ -1,10 +1,11 @@
 <resources>
-    <string name="app_name">LinkDrop</string>
-    <string name="title_main">ভিডিও ডাউনলোডার</string>
-    <string name="hint_url">এখানে ভিডিও লিংক পেস্ট করুন</string>
-    <string name="btn_paste">পেস্ট</string>
-    <string name="btn_download">ডাউনলোড</string>
-    <string name="channel_downloads">ডাউনলোড নোটিফিকেশন</string>
-    <string name="channel_overlay">ফ্লোটিং বাবল</string>
-    <string name="toggle_bubble">ফ্লোটিং বাবল</string>
+    <string name="app_name">local downloader</string>
+    <string name="title_main">local downloader</string>
+    <string name="hint_url">Paste or share a video link</string>
+    <string name="btn_paste">Paste</string>
+    <string name="btn_fetch">Fetch Formats</string>
+    <string name="btn_download">Download</string>
+    <string name="toggle_bubble">Floating bubble</string>
+    <string name="channel_downloads">Downloads</string>
+    <string name="channel_overlay">Floating bubble</string>
 </resources>

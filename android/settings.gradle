@@ -15,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LinkDrop"
+rootProject.name = "LocalDownloader"
 include ':app'

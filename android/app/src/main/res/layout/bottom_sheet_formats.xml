@@ -17,7 +17,7 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="কোয়ালিটি বেছে নিন"
+        android:text="Choose resolution / format"
         android:textColor="@color/ink_primary"
         android:textSize="18sp"
         android:textStyle="bold" />
@@ -27,16 +27,22 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:layout_marginBottom="14dp"
+        android:layout_marginBottom="12dp"
         android:ellipsize="end"
         android:maxLines="2"
         android:textColor="@color/ink_secondary"
         android:textSize="13sp" />
 
-    <RadioGroup
-        android:id="@+id/rgFormats"
+    <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="wrap_content" />
+        android:layout_height="wrap_content"
+        android:maxHeight="320dp">
+
+        <RadioGroup
+            android:id="@+id/rgFormats"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+    </ScrollView>
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/btnStartDownload"
