@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import com.localdownloader.app.R
 import kotlin.math.abs
 
 class FloatingBubbleService : Service() {

@@ -34,9 +34,9 @@
         android:textSize="13sp" />
 
     <ScrollView
+        android:id="@+id/scrollFormats"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:maxHeight="320dp">
+        android:layout_height="wrap_content">
 
         <RadioGroup
             android:id="@+id/rgFormats"

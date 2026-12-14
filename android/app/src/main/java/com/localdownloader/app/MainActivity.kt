@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
+import com.localdownloader.app.R
 import com.localdownloader.app.databinding.ActivityMainBinding
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
@@ -275,6 +276,7 @@ class MainActivity : AppCompatActivity() {
         val tvTitle = view.findViewById<TextView>(R.id.tvVideoTitle)
         val rgFormats = view.findViewById<RadioGroup>(R.id.rgFormats)
         val btnStart = view.findViewById<MaterialButton>(R.id.btnStartDownload)
+        val scrollFormats = view.findViewById<android.widget.ScrollView>(R.id.scrollFormats)
 
         tvTitle.text = if (metadata.note != null) {
             "${metadata.title}\n${metadata.note}"
@@ -284,6 +286,16 @@ class MainActivity : AppCompatActivity() {
 
         val options = metadata.options
         var selectedOption = options.first()
+
+        // Cap format list height cleanly at ~45% of screen height (avoids invalid XML maxHeight on ScrollView)
+        val maxScrollPx = (resources.displayMetrics.heightPixels * 0.45f).toInt()
+        scrollFormats.post {
+            if (scrollFormats.height > maxScrollPx) {
+                scrollFormats.layoutParams = scrollFormats.layoutParams.apply {
+                    height = maxScrollPx
+                }
+            }
+        }
 
         options.forEachIndexed { index, option ->
             val sizeLabel = VideoFormatFetcher.formatBytes(option.sizeBytes)
@@ -300,7 +312,7 @@ class MainActivity : AppCompatActivity() {
             rgFormats.addView(rb)
         }
 
-        rgFormats.setOnCheckedChangeListener { group, checkedId ->
+        rgFormats.setOnCheckedChangeListener { group: RadioGroup, checkedId: Int ->
             val checked = group.findViewById<RadioButton>(checkedId)
             val idx = checked?.tag as? Int ?: 0
             selectedOption = options.getOrElse(idx) { selectedOption }
