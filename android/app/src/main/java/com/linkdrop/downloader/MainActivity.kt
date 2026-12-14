@@ -1,17 +1,14 @@
 package com.linkdrop.downloader
 
 import android.Manifest
-import android.app.NotificationManager
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
-import android.provider.MediaStore
+import android.provider.Settings
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.RadioButton
@@ -20,29 +17,38 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.linkdrop.downloader.databinding.ActivityMainBinding
 import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        const val EXTRA_FROM_BUBBLE = "extra_from_bubble"
+    }
+
     private lateinit var binding: ActivityMainBinding
-    private var isBusy = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* Permissions handled gracefully */ }
+
+    private val overlayPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (canDrawOverlays()) {
+            startBubbleService()
+            binding.switchBubble.isChecked = true
+        } else {
+            binding.switchBubble.isChecked = false
+            showStatus("ফ্লোটিং বাবল চালু করতে Overlay পারমিশন দিন।", isError = true)
+        }
+    }
 
     private data class FormatPreset(
         val id: String,
@@ -74,21 +80,36 @@ class MainActivity : AppCompatActivity() {
         setupUi()
         handleIncomingIntent(intent)
 
-        // Quietly keep on-device yt-dlp engine initialized & up to date
+        // Quietly keep embedded yt-dlp engine updated in background
         lifecycleScope.launch(Dispatchers.IO) {
             LinkDropApp.ensureEngineReady(applicationContext)
             try {
                 YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
             } catch (_: Exception) {
-                // Offline or already up to date
+                // Offline or already latest
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        binding.switchBubble.setOnCheckedChangeListener(null)
+        binding.switchBubble.isChecked = FloatingBubbleService.isRunning && canDrawOverlays()
+        attachBubbleSwitchListener()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    private fun canDrawOverlays(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(this)
+        } else {
+            true
+        }
     }
 
     private fun requestInitialPermissions() {
@@ -136,12 +157,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupUi() {
         binding.btnPaste.setOnClickListener {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val text = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-            val cleaned = extractUrl(text)
+            val cleaned = readClipboardUrl()
             if (cleaned.isNotEmpty()) {
                 binding.etUrl.setText(cleaned)
                 binding.etUrl.setSelection(cleaned.length)
+                binding.tvStatus.visibility = View.GONE
             }
         }
 
@@ -157,36 +177,90 @@ class MainActivity : AppCompatActivity() {
         binding.btnDownload.setOnClickListener {
             onSubmitUrl()
         }
+
+        attachBubbleSwitchListener()
+    }
+
+    private fun attachBubbleSwitchListener() {
+        binding.switchBubble.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked) {
+                if (canDrawOverlays()) {
+                    startBubbleService()
+                } else {
+                    guideOverlayPermission()
+                }
+            } else {
+                stopService(Intent(this, FloatingBubbleService::class.java))
+            }
+        }
+    }
+
+    private fun guideOverlayPermission() {
+        AlertDialog.Builder(this)
+            .setTitle("ফ্লোটিং বাবল পারমিশন")
+            .setMessage("অন্য অ্যাপের ওপরে দ্রুত ডাউনলোড বাবল দেখাতে 'Display over other apps' অনুমতি চালু করুন।")
+            .setPositiveButton("সেটিংস খুলুন") { _, _ ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    overlayPermissionLauncher.launch(intent)
+                }
+            }
+            .setNegativeButton("এখন না") { _, _ ->
+                binding.switchBubble.isChecked = false
+            }
+            .show()
+    }
+
+    private fun startBubbleService() {
+        val intent = Intent(this, FloatingBubbleService::class.java)
+        ContextCompat.startForegroundService(this, intent)
+        showStatus("ফ্লোটিং বাবল চালু হয়েছে।", isError = false)
+    }
+
+    private fun readClipboardUrl(): String {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        return VideoDownloadEngine.extractFirstUrl(text)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-            val cleaned = extractUrl(sharedText)
-            if (cleaned.isNotEmpty()) {
+            val cleaned = VideoDownloadEngine.extractFirstUrl(sharedText)
+            if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
                 binding.etUrl.setText(cleaned)
                 binding.etUrl.setSelection(cleaned.length)
+                DownloadService.showQuickDownloadNotification(this, cleaned)
                 showFormatSheet(cleaned)
+            }
+            return
+        }
+
+        if (intent?.getBooleanExtra(EXTRA_FROM_BUBBLE, false) == true) {
+            val clipUrl = readClipboardUrl()
+            if (clipUrl.startsWith("http://") || clipUrl.startsWith("https://")) {
+                binding.etUrl.setText(clipUrl)
+                binding.etUrl.setSelection(clipUrl.length)
+                DownloadService.showQuickDownloadNotification(this, clipUrl)
+                showFormatSheet(clipUrl)
             }
         }
     }
 
-    private fun extractUrl(raw: String): String {
-        val regex = Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
-        return regex.find(raw.trim())?.value?.trimEnd(')', ',', '.', ';') ?: raw.trim()
-    }
-
     private fun onSubmitUrl() {
-        val url = extractUrl(binding.etUrl.text.toString())
+        val url = VideoDownloadEngine.extractFirstUrl(binding.etUrl.text.toString())
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             showStatus("সঠিক একটি ভিডিও লিংক পেস্ট করুন।", isError = true)
             return
         }
+        DownloadService.showQuickDownloadNotification(this, url)
         showFormatSheet(url)
     }
 
     private fun showFormatSheet(url: String) {
-        if (isBusy) return
         val dialog = BottomSheetDialog(this)
         val view = layoutInflater.inflate(R.layout.bottom_sheet_formats, null)
         dialog.setContentView(view)
@@ -219,152 +293,23 @@ class MainActivity : AppCompatActivity() {
 
         btnStart.setOnClickListener {
             dialog.dismiss()
-            startNativeDownload(url, selectedPreset)
+            startBackgroundDownload(url, selectedPreset)
         }
 
         dialog.show()
     }
 
-    private fun saveToPublicMediaStore(sourceFile: File, isAudio: Boolean, ext: String): String? {
-        val cleanName = sourceFile.nameWithoutExtension
-            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-            .take(80)
-            .ifBlank { "LinkDrop_${System.currentTimeMillis()}" }
-        val finalDisplayName = "$cleanName.$ext"
-
-        val mimeType = when (ext.lowercase()) {
-            "mp3" -> "audio/mpeg"
-            "m4a" -> "audio/mp4"
-            "webm" -> if (isAudio) "audio/webm" else "video/webm"
-            else -> "video/mp4"
+    private fun startBackgroundDownload(url: String, preset: FormatPreset) {
+        val serviceIntent = Intent(this, DownloadService::class.java).apply {
+            action = DownloadService.ACTION_START_DOWNLOAD
+            putExtra(DownloadService.EXTRA_URL, url)
+            putExtra(DownloadService.EXTRA_FORMAT, preset.formatSelector)
+            putExtra(DownloadService.EXTRA_IS_AUDIO, preset.isAudio)
+            putExtra(DownloadService.EXTRA_EXT, preset.ext)
+            putExtra(DownloadService.EXTRA_AUDIO_QUALITY, preset.audioQuality)
         }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val collection = if (isAudio) {
-                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            }
-
-            val relativeDir = if (isAudio) {
-                "${Environment.DIRECTORY_MUSIC}/LinkDrop"
-            } else {
-                "${Environment.DIRECTORY_MOVIES}/LinkDrop"
-            }
-
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, finalDisplayName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-
-            val resolver = contentResolver
-            val itemUri = resolver.insert(collection, values) ?: return null
-
-            return try {
-                resolver.openOutputStream(itemUri)?.use { out ->
-                    FileInputStream(sourceFile).use { input ->
-                        input.copyTo(out)
-                    }
-                } ?: return null
-
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(itemUri, values, null, null)
-                finalDisplayName
-            } catch (_: Exception) {
-                resolver.delete(itemUri, null, null)
-                null
-            }
-        } else {
-            val publicDir = File(
-                Environment.getExternalStoragePublicDirectory(
-                    if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
-                ),
-                "LinkDrop"
-            )
-            if (!publicDir.exists()) publicDir.mkdirs()
-            val destFile = File(publicDir, finalDisplayName)
-            FileInputStream(sourceFile).use { input ->
-                FileOutputStream(destFile).use { out ->
-                    input.copyTo(out)
-                }
-            }
-            MediaScannerConnection.scanFile(
-                this,
-                arrayOf(destFile.absolutePath),
-                arrayOf(mimeType),
-                null
-            )
-            return destFile.name
-        }
-    }
-
-    private fun startNativeDownload(url: String, preset: FormatPreset) {
-        isBusy = true
-        binding.btnDownload.isEnabled = false
-        binding.progressBar.visibility = View.VISIBLE
-        binding.progressBar.progress = 0
-        showStatus("অ্যাপের ভেতরে ডাউনলোড হচ্ছে...", isError = false)
-
-        lifecycleScope.launch {
-            // Download inside app private cache first (never fails with Scoped Storage errors)
-            val tempDir = File(cacheDir, "linkdrop_tmp_${System.currentTimeMillis()}").apply {
-                mkdirs()
-            }
-
-            try {
-                val savedDisplayName = withContext(Dispatchers.IO) {
-                    val ready = LinkDropApp.ensureEngineReady(applicationContext)
-                    if (!ready) {
-                        throw IllegalStateException("Engine initialization failed")
-                    }
-
-                    val request = YoutubeDLRequest(url).apply {
-                        addOption("--no-playlist")
-                        addOption("--no-mtime")
-                        addOption("-f", preset.formatSelector)
-                        addOption("-o", "${tempDir.absolutePath}/%(title).80s.%(ext)s")
-                        if (preset.isAudio) {
-                            addOption("-x")
-                            addOption("--audio-format", preset.ext)
-                            preset.audioQuality?.let { addOption("--audio-quality", it) }
-                        } else {
-                            addOption("--merge-output-format", "mp4")
-                        }
-                    }
-
-                    YoutubeDL.getInstance().execute(request) { progress, _, _ ->
-                        runOnUiThread {
-                            binding.progressBar.progress = progress.toInt().coerceIn(0, 100)
-                            showStatus("ডাউনলোড হচ্ছে... ${progress.toInt()}%", isError = false)
-                        }
-                    }
-
-                    val tempFile = tempDir.listFiles()
-                        ?.filter { it.isFile && it.length() > 1024 }
-                        ?.maxByOrNull { it.lastModified() }
-                        ?: throw IllegalStateException("ফাইল তৈরি হয়নি।")
-
-                    val ext = tempFile.extension.ifBlank { preset.ext }
-                    saveToPublicMediaStore(tempFile, preset.isAudio, ext)
-                        ?: throw IllegalStateException("গ্যালারিতে সেভ করা যায়নি।")
-                }
-
-                sendNotification(savedDisplayName)
-                showStatus("সেভ সম্পন্ন: $savedDisplayName", isError = false)
-                showCompletionDialog(savedDisplayName)
-            } catch (e: Exception) {
-                val detail = e.localizedMessage?.take(140) ?: "অজানা সমস্যা"
-                showStatus("ডাউনলোড করা যায়নি: $detail", isError = true)
-            } finally {
-                tempDir.deleteRecursively()
-                isBusy = false
-                binding.btnDownload.isEnabled = true
-                binding.progressBar.visibility = View.GONE
-            }
-        }
+        ContextCompat.startForegroundService(this, serviceIntent)
+        showStatus("ব্যাকগ্রাউন্ডে ডাউনলোড শুরু হয়েছে — নোটিফিকেশন বারে অগ্রগতি দেখুন।", isError = false)
     }
 
     private fun showStatus(message: String, isError: Boolean) {
@@ -376,24 +321,5 @@ class MainActivity : AppCompatActivity() {
                 if (isError) R.color.error_red else R.color.ink_secondary
             )
         )
-    }
-
-    private fun showCompletionDialog(fileName: String) {
-        AlertDialog.Builder(this)
-            .setTitle("ডাউনলোড সম্পন্ন!")
-            .setMessage("ফাইলটি আপনার ফোনের গ্যালারি/মিডিয়া ফোল্ডারে সেভ হয়েছে:\n$fileName")
-            .setPositiveButton("ঠিক আছে", null)
-            .show()
-    }
-
-    private fun sendNotification(fileName: String) {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val notification = NotificationCompat.Builder(this, LinkDropApp.DOWNLOAD_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("ডাউনলোড সম্পন্ন")
-            .setContentText(fileName)
-            .setAutoCancel(true)
-            .build()
-        manager.notify(fileName.hashCode(), notification)
     }
 }

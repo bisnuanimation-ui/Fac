@@ -5,4 +5,6 @@
     <string name="btn_paste">পেস্ট</string>
     <string name="btn_download">ডাউনলোড</string>
     <string name="channel_downloads">ডাউনলোড নোটিফিকেশন</string>
+    <string name="channel_overlay">ফ্লোটিং বাবল</string>
+    <string name="toggle_bubble">ফ্লোটিং বাবল</string>
 </resources>

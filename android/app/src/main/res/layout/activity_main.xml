@@ -86,20 +86,21 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <ProgressBar
-            android:id="@+id/progressBar"
-            style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent"
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchBubble"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:max="100"
-            android:visibility="gone" />
+            android:minHeight="48dp"
+            android:text="@string/toggle_bubble"
+            android:textColor="@color/ink_secondary"
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/tvStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:gravity="center"
             android:textColor="@color/ink_secondary"
             android:textSize="14sp"
