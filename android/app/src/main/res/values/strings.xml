@@ -1,10 +1,11 @@
 <resources>
     <string name="app_name">local downloader</string>
-    <string name="title_main">local downloader</string>
-    <string name="hint_url">Paste or share a video link</string>
+    <string name="title_main">Video Downloader</string>
+    <string name="subtitle_main">Paste or share a video link to pick a quality and save it to your phone.</string>
+    <string name="hint_url">Paste video URL here</string>
     <string name="btn_paste">Paste</string>
-    <string name="btn_fetch">Fetch Formats</string>
-    <string name="btn_download">Download</string>
+    <string name="btn_fetch">Download</string>
+    <string name="btn_download">Save to phone</string>
     <string name="toggle_bubble">Floating bubble</string>
     <string name="channel_downloads">Downloads</string>
     <string name="channel_overlay">Floating bubble</string>

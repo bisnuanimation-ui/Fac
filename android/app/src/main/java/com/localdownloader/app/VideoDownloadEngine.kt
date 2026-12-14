@@ -65,9 +65,15 @@ object VideoDownloadEngine {
 
                 if (downloadedFile == null && !resolvedSpec.isAudio) {
                     onProgress(12, "Trying best available format...")
-                    val second = tryYtDlp(tempDir, resolvedSpec, "best", onProgress)
+                    val second = tryYtDlp(tempDir, resolvedSpec, "bestvideo+bestaudio/best", onProgress)
                     downloadedFile = second.file
                     if (!second.errorSummary.isNullOrBlank()) lastError = second.errorSummary
+                }
+
+                if (downloadedFile == null && !resolvedSpec.isAudio) {
+                    val third = tryYtDlp(tempDir, resolvedSpec, "best", onProgress)
+                    downloadedFile = third.file
+                    if (!third.errorSummary.isNullOrBlank()) lastError = third.errorSummary
                 }
 
                 if (downloadedFile == null && resolvedUrl.contains("facebook.com", ignoreCase = true)) {
@@ -76,9 +82,21 @@ object VideoDownloadEngine {
                         .replace("://mbasic.facebook.com", "://www.facebook.com")
                         .replace("://web.facebook.com", "://www.facebook.com")
                     if (canonicalFb != resolvedUrl) {
-                        val third = tryYtDlp(tempDir, resolvedSpec.copy(url = canonicalFb), "best", onProgress)
-                        downloadedFile = third.file
-                        if (!third.errorSummary.isNullOrBlank()) lastError = third.errorSummary
+                        val fourth = tryYtDlp(tempDir, resolvedSpec.copy(url = canonicalFb), "best", onProgress)
+                        downloadedFile = fourth.file
+                        if (!fourth.errorSummary.isNullOrBlank()) lastError = fourth.errorSummary
+                    }
+                    if (downloadedFile == null) {
+                        val mobileFb = canonicalFb.replace("://www.facebook.com", "://m.facebook.com")
+                        val fifth = tryYtDlp(
+                            tempDir,
+                            resolvedSpec.copy(url = mobileFb),
+                            "best",
+                            onProgress,
+                            userAgent = MOBILE_UA
+                        )
+                        downloadedFile = fifth.file
+                        if (!fifth.errorSummary.isNullOrBlank()) lastError = fifth.errorSummary
                     }
                 }
             } else {
@@ -113,15 +131,25 @@ object VideoDownloadEngine {
         tempDir: File,
         spec: DownloadRequestSpec,
         selector: String,
-        onProgress: (Int, String) -> Unit
+        onProgress: (Int, String) -> Unit,
+        userAgent: String = VideoFormatFetcher.DESKTOP_UA
     ): AttemptResult {
         return try {
+            val referer = try {
+                val u = java.net.URI(spec.url)
+                if (u.scheme != null && u.host != null) "${u.scheme}://${u.host}/" else null
+            } catch (_: Exception) {
+                null
+            }
+
             val request = YoutubeDLRequest(spec.url).apply {
                 addOption("--no-playlist")
                 addOption("--no-mtime")
                 addOption("--no-warnings")
+                addOption("--no-check-certificates")
                 addOption("--geo-bypass")
-                addOption("--user-agent", VideoFormatFetcher.DESKTOP_UA)
+                addOption("--user-agent", userAgent)
+                referer?.let { addOption("--add-header", "Referer:$it") }
                 addOption("-f", selector)
                 addOption("-o", "${tempDir.absolutePath}/%(title).70s.%(ext)s")
                 if (spec.isAudio) {
@@ -173,17 +201,18 @@ object VideoDownloadEngine {
         }
 
         val patterns = listOf(
-            Regex(""""browser_native_hd_url"\s*:\s*"([^"]+)""""),
-            Regex(""""playable_url_quality_hd"\s*:\s*"([^"]+)""""),
-            Regex(""""hd_src_no_ratelimit"\s*:\s*"([^"]+)""""),
-            Regex(""""hd_src"\s*:\s*"([^"]+)""""),
-            Regex(""""browser_native_sd_url"\s*:\s*"([^"]+)""""),
-            Regex(""""playable_url"\s*:\s*"([^"]+)""""),
-            Regex(""""sd_src_no_ratelimit"\s*:\s*"([^"]+)""""),
-            Regex(""""sd_src"\s*:\s*"([^"]+)""""),
-            Regex(""""downloadAddr"\s*:\s*"([^"]+)""""),
-            Regex(""""playAddr"\s*:\s*"([^"]+)""""),
-            Regex(""""video_url"\s*:\s*"([^"]+)""""),
+            Regex("""\\?"browser_native_hd_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"playable_url_quality_hd\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"hd_src_no_ratelimit\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"hd_src\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"browser_native_sd_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"playable_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"sd_src_no_ratelimit\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"sd_src\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"downloadAddr\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"playAddr\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"video_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""<BaseURL>([^<]+\.mp4[^<]*)</BaseURL>""", RegexOption.IGNORE_CASE),
             Regex("""property=["']og:video:secure_url["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
             Regex("""property=["']og:video["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
             Regex("""<video[^>]*src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
@@ -207,8 +236,15 @@ object VideoDownloadEngine {
             }
         }
 
-        for (mediaUrl in candidateUrls.take(6)) {
-            val file = downloadStreamToFile(mediaUrl, tempDir, pageTitle, onProgress)
+        val referer = try {
+            val u = java.net.URI(url)
+            if (u.scheme != null && u.host != null) "${u.scheme}://${u.host}/" else null
+        } catch (_: Exception) {
+            null
+        }
+
+        for (mediaUrl in candidateUrls.take(8)) {
+            val file = downloadStreamToFile(mediaUrl, tempDir, pageTitle, onProgress, referer)
             if (file != null) return AttemptResult(file = file)
         }
 
@@ -243,6 +279,11 @@ object VideoDownloadEngine {
                 .url(url)
                 .header("User-Agent", userAgent)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Sec-Fetch-Dest", "document")
+                .header("Sec-Fetch-Mode", "navigate")
+                .header("Sec-Fetch-Site", "none")
+                .header("Upgrade-Insecure-Requests", "1")
                 .build()
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return null
@@ -257,14 +298,18 @@ object VideoDownloadEngine {
         mediaUrl: String,
         tempDir: File,
         title: String,
-        onProgress: (Int, String) -> Unit
+        onProgress: (Int, String) -> Unit,
+        referer: String? = null
     ): File? {
         return try {
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(mediaUrl)
                 .header("User-Agent", MOBILE_UA)
                 .header("Accept", "video/mp4,video/*,*/*;q=0.5")
-                .build()
+            if (!referer.isNullOrBlank()) {
+                reqBuilder.header("Referer", referer)
+            }
+            val req = reqBuilder.build()
 
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return null

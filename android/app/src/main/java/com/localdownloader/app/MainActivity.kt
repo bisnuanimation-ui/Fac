@@ -5,10 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
@@ -24,12 +26,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
-import com.localdownloader.app.R
 import com.localdownloader.app.databinding.ActivityMainBinding
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -37,10 +41,15 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_FROM_BUBBLE = "extra_from_bubble"
     }
 
+    private enum class SectionTab {
+        DOWNLOADER, HISTORY, COMMUNITY
+    }
+
     private lateinit var binding: ActivityMainBinding
     private var isFetching = false
     private var remoteSettings: RemoteSettings = RemoteSettings()
     private var activeBottomSheet: BottomSheetDialog? = null
+    private var currentTab: SectionTab = SectionTab.DOWNLOADER
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -65,6 +74,7 @@ class MainActivity : AppCompatActivity() {
 
         requestInitialPermissions()
         setupUi()
+        selectTab(SectionTab.DOWNLOADER)
         loadRemoteConfig()
         handleIncomingIntent(intent)
 
@@ -85,12 +95,7 @@ class MainActivity : AppCompatActivity() {
         binding.switchBubble.setOnCheckedChangeListener(null)
         binding.switchBubble.isChecked = FloatingBubbleService.isRunning && canDrawOverlays()
         attachBubbleSwitchListener()
-        updateHistoryButtonLabel()
-    }
-
-    private fun updateHistoryButtonLabel() {
-        val count = DownloadHistoryManager.getAll(this).size
-        binding.btnHistory.text = "History ($count)"
+        renderInlineHistory()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -103,10 +108,16 @@ class MainActivity : AppCompatActivity() {
         RemoteConfigManager.fetchAndActivate(applicationContext) { settings ->
             remoteSettings = settings
             runOnUiThread {
-                binding.topSocialBar.visibility =
-                    if (settings.showCommunitySection) View.VISIBLE else View.GONE
+                val showCommunity = settings.showCommunitySection
+                binding.topSocialBar.visibility = if (showCommunity) View.VISIBLE else View.GONE
+                binding.tabCommunity.visibility = if (showCommunity) View.VISIBLE else View.GONE
+                if (!showCommunity && currentTab == SectionTab.COMMUNITY) {
+                    selectTab(SectionTab.DOWNLOADER)
+                }
                 if (settings.appNoticeMessage.isNotBlank()) {
-                    showStatus(settings.appNoticeMessage, isError = false)
+                    binding.tvSubtitle.text = settings.appNoticeMessage
+                } else {
+                    binding.tvSubtitle.setText(R.string.subtitle_main)
                 }
             }
         }
@@ -152,6 +163,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupUi() {
+        binding.btnBrandHome.setOnClickListener { selectTab(SectionTab.DOWNLOADER) }
+        binding.tabDownloader.setOnClickListener { selectTab(SectionTab.DOWNLOADER) }
+        binding.tabHistory.setOnClickListener {
+            renderInlineHistory()
+            selectTab(SectionTab.HISTORY)
+        }
+        binding.tabCommunity.setOnClickListener { selectTab(SectionTab.COMMUNITY) }
+
         binding.btnPaste.setOnClickListener {
             val cleaned = readClipboardUrl()
             if (cleaned.isNotEmpty()) {
@@ -170,108 +189,121 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnFetch.setOnClickListener {
-            onFetchClick()
-        }
+        binding.btnFetch.setOnClickListener { onFetchClick() }
 
-        binding.btnFacebook.setOnClickListener {
-            openExternalUrl(remoteSettings.facebookUrl)
-        }
+        val openFb = View.OnClickListener { openExternalUrl(remoteSettings.facebookUrl) }
+        val openTg = View.OnClickListener { openExternalUrl(remoteSettings.telegramUrl) }
 
-        binding.btnTelegram.setOnClickListener {
-            openExternalUrl(remoteSettings.telegramUrl)
-        }
+        binding.btnFacebook.setOnClickListener(openFb)
+        binding.btnCommunityFbIcon.setOnClickListener(openFb)
+        binding.rowCommunityFacebook.setOnClickListener(openFb)
 
-        binding.btnHistory.setOnClickListener {
-            showHistorySheet()
+        binding.btnTelegram.setOnClickListener(openTg)
+        binding.btnCommunityTgIcon.setOnClickListener(openTg)
+        binding.rowCommunityTelegram.setOnClickListener(openTg)
+
+        binding.btnInlineClearHistory.setOnClickListener {
+            DownloadHistoryManager.clearAll(this)
+            renderInlineHistory()
         }
 
         attachBubbleSwitchListener()
     }
 
-    private fun showHistorySheet() {
-        val dialog = BottomSheetDialog(this)
-        val view = layoutInflater.inflate(R.layout.bottom_sheet_history, null)
-        dialog.setContentView(view)
+    private fun selectTab(tab: SectionTab) {
+        currentTab = tab
 
-        val tvHeader = view.findViewById<TextView>(R.id.tvHistoryHeader)
-        val btnClear = view.findViewById<MaterialButton>(R.id.btnClearHistory)
-        val tvEmpty = view.findViewById<TextView>(R.id.tvHistoryEmpty)
-        val scrollHistory = view.findViewById<ScrollView>(R.id.scrollHistory)
-        val container = view.findViewById<LinearLayout>(R.id.layoutHistoryItems)
+        binding.layoutDownloaderSection.visibility =
+            if (tab == SectionTab.DOWNLOADER) View.VISIBLE else View.GONE
+        binding.layoutHistorySection.visibility =
+            if (tab == SectionTab.HISTORY) View.VISIBLE else View.GONE
+        binding.layoutCommunitySection.visibility =
+            if (tab == SectionTab.COMMUNITY) View.VISIBLE else View.GONE
 
-        fun render() {
-            val items = DownloadHistoryManager.getAll(this)
-            tvHeader.text = "Local History (${items.size})"
-            binding.btnHistory.text = "History (${items.size})"
-            container.removeAllViews()
+        styleTab(binding.tabDownloader, tab == SectionTab.DOWNLOADER)
+        styleTab(binding.tabHistory, tab == SectionTab.HISTORY)
+        styleTab(binding.tabCommunity, tab == SectionTab.COMMUNITY)
+    }
 
-            if (items.isEmpty()) {
-                tvEmpty.visibility = View.VISIBLE
-                scrollHistory.visibility = View.GONE
-                btnClear.visibility = View.GONE
-                return
+    private fun styleTab(tabView: TextView, active: Boolean) {
+        if (active) {
+            tabView.setBackgroundResource(R.drawable.bg_tab_active)
+            tabView.setTextColor(ContextCompat.getColor(this, R.color.ink_primary))
+            tabView.setTypeface(null, Typeface.BOLD)
+        } else {
+            tabView.background = null
+            tabView.setTextColor(ContextCompat.getColor(this, R.color.ink_tab_inactive))
+            tabView.setTypeface(null, Typeface.NORMAL)
+        }
+    }
+
+    private fun renderInlineHistory() {
+        val items = DownloadHistoryManager.getAll(this)
+        val count = items.size
+        binding.tabHistory.text = "History ($count)"
+        binding.tvInlineHistoryCount.text =
+            "$count ${if (count == 1) "download" else "downloads"} saved on this device"
+
+        val container = binding.layoutInlineHistoryItems
+        container.removeAllViews()
+
+        if (items.isEmpty()) {
+            binding.cardHistoryEmpty.visibility = View.VISIBLE
+            binding.cardHistoryList.visibility = View.GONE
+            binding.btnInlineClearHistory.visibility = View.GONE
+            return
+        }
+
+        binding.cardHistoryEmpty.visibility = View.GONE
+        binding.cardHistoryList.visibility = View.VISIBLE
+        binding.btnInlineClearHistory.visibility = View.VISIBLE
+
+        val density = resources.displayMetrics.density
+        val padV = (14 * density).toInt()
+        val dateFmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+
+        items.forEachIndexed { index, item ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, padV, 0, padV)
             }
+            val titleView = TextView(this).apply {
+                text = item.fileName
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(context, R.color.ink_primary))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val metaView = TextView(this).apply {
+                val whenStr = if (item.timestampMs > 0L) {
+                    dateFmt.format(Date(item.timestampMs))
+                } else {
+                    ""
+                }
+                text = listOfNotNull(
+                    item.formatLabel.takeIf { it.isNotBlank() },
+                    whenStr.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(context, R.color.ink_secondary))
+                setPadding(0, (2 * density).toInt(), 0, 0)
+            }
+            row.addView(titleView)
+            row.addView(metaView)
+            container.addView(row)
 
-            tvEmpty.visibility = View.GONE
-            scrollHistory.visibility = View.VISIBLE
-            btnClear.visibility = View.VISIBLE
-
-            val dateFmt = java.text.SimpleDateFormat("dd MMM, hh:mm a", java.util.Locale.getDefault())
-            for (item in items) {
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(0, 18, 0, 18)
-                }
-                val titleView = TextView(this).apply {
-                    text = item.fileName
-                    textSize = 14f
-                    setTextColor(ContextCompat.getColor(context, R.color.ink_primary))
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                }
-                val metaView = TextView(this).apply {
-                    val whenStr = if (item.timestampMs > 0L) {
-                        dateFmt.format(java.util.Date(item.timestampMs))
-                    } else {
-                        ""
-                    }
-                    text = listOfNotNull(
-                        item.formatLabel.takeIf { it.isNotBlank() },
-                        whenStr.takeIf { it.isNotBlank() }
-                    ).joinToString(" · ")
-                    textSize = 12f
-                    setTextColor(ContextCompat.getColor(context, R.color.ink_secondary))
-                }
+            if (index < items.lastIndex) {
                 val divider = View(this).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         1
-                    ).apply { topMargin = 14 }
-                    setBackgroundColor(ContextCompat.getColor(context, R.color.border_subtle))
+                    )
+                    setBackgroundColor(ContextCompat.getColor(context, R.color.divider_subtle))
                 }
-                row.addView(titleView)
-                row.addView(metaView)
-                container.addView(row)
                 container.addView(divider)
             }
         }
-
-        btnClear.setOnClickListener {
-            DownloadHistoryManager.clearAll(this)
-            render()
-        }
-
-        render()
-        val maxScrollPx = (resources.displayMetrics.heightPixels * 0.5f).toInt()
-        scrollHistory.post {
-            if (scrollHistory.height > maxScrollPx) {
-                scrollHistory.layoutParams = scrollHistory.layoutParams.apply {
-                    height = maxScrollPx
-                }
-            }
-        }
-        dialog.show()
     }
 
     private fun openExternalUrl(url: String) {
@@ -328,6 +360,7 @@ class MainActivity : AppCompatActivity() {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
             val cleaned = VideoFormatFetcher.extractFirstUrl(sharedText)
             if (VideoFormatFetcher.isValidWebUrl(cleaned)) {
+                selectTab(SectionTab.DOWNLOADER)
                 binding.etUrl.setText(cleaned)
                 binding.etUrl.setSelection(cleaned.length)
                 DownloadService.showQuickDownloadNotification(this, cleaned)
@@ -341,6 +374,7 @@ class MainActivity : AppCompatActivity() {
         if (intent?.getBooleanExtra(EXTRA_FROM_BUBBLE, false) == true) {
             val clipUrl = readClipboardUrl()
             if (VideoFormatFetcher.isValidWebUrl(clipUrl)) {
+                selectTab(SectionTab.DOWNLOADER)
                 binding.etUrl.setText(clipUrl)
                 binding.etUrl.setSelection(clipUrl.length)
                 DownloadService.showQuickDownloadNotification(this, clipUrl)
@@ -359,18 +393,13 @@ class MainActivity : AppCompatActivity() {
         }
         val url = VideoFormatFetcher.extractFirstUrl(binding.etUrl.text.toString())
         if (!VideoFormatFetcher.isValidWebUrl(url)) {
-            showStatus("Please paste a valid http/https video link.", isError = true)
+            showStatus("Paste a valid http/https video link first.", isError = true)
             return
         }
         DownloadService.showQuickDownloadNotification(this, url)
         openQuickSheetAndFetch(url, openedFromShare = false)
     }
 
-    /**
-     * Snaptube-style fast flow:
-     * Open the compact bottom sheet immediately, show inline loading while fetching formats,
-     * populate resolutions right in place, and allow returning cleanly to the previous app.
-     */
     private fun openQuickSheetAndFetch(url: String, openedFromShare: Boolean) {
         if (isFetching) return
         isFetching = true

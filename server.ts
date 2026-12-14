@@ -424,6 +424,8 @@ function extractVideoCandidatesFromHtml(html: string, baseUrl: URL): {
   }
 
   // 3. Common JSON fields inside scripts (Facebook, Instagram, Twitter/X, TikTok, etc.)
+  // Scan both raw HTML and a copy where \" is unescaped for double-encoded JSON blobs (e.g. Facebook Reels)
+  const jsonScanTargets = html.includes('\\"') ? [html, html.replace(/\\"/g, '"')] : [html];
   const jsonPatterns: Array<{regex: RegExp; label: string}> = [
     {regex: /"browser_native_hd_url"\s*:\s*"([^"]+)"/gi, label: 'High quality (HD)'},
     {regex: /"browser_native_sd_url"\s*:\s*"([^"]+)"/gi, label: 'Fast (SD)'},
@@ -433,29 +435,47 @@ function extractVideoCandidatesFromHtml(html: string, baseUrl: URL): {
     {regex: /"sd_src_no_ratelimit"\s*:\s*"([^"]+)"/gi, label: 'Fast (SD)'},
     {regex: /"hd_src"\s*:\s*"([^"]+)"/gi, label: 'High quality (HD)'},
     {regex: /"sd_src"\s*:\s*"([^"]+)"/gi, label: 'Fast (SD)'},
+    {regex: /"progressive_url"\s*:\s*"([^"]+)"/gi, label: 'Video (MP4)'},
     {regex: /"downloadAddr"\s*:\s*"([^"]+)"/gi, label: 'High quality (MP4)'},
     {regex: /"playAddr"\s*:\s*"([^"]+)"/gi, label: 'Fast (MP4)'},
     {regex: /"contentUrl"\s*:\s*"([^"]+\.(?:mp4|webm|mov)(?:[^"]*)?)"/gi, label: 'Original Video'},
     {regex: /"video_url"\s*:\s*"([^"]+)"/gi, label: 'Video'},
   ];
 
-  for (const {regex, label} of jsonPatterns) {
-    while ((m = regex.exec(html)) !== null && options.length < 6) {
-      pushCandidate(m[1], label);
+  for (const target of jsonScanTargets) {
+    for (const {regex, label} of jsonPatterns) {
+      regex.lastIndex = 0;
+      while ((m = regex.exec(target)) !== null && options.length < 6) {
+        pushCandidate(m[1], label);
+      }
     }
   }
 
   // 4. Instagram video_versions array entries
   const igVersionsRegex = /"video_versions"\s*:\s*\[([^\]]+)\]/gi;
-  while ((m = igVersionsRegex.exec(html)) !== null && options.length < 6) {
-    const block = m[1];
-    const urlMatch = block.match(/"url"\s*:\s*"([^"]+)"/i);
-    if (urlMatch?.[1]) {
-      pushCandidate(urlMatch[1], options.length === 0 ? 'High quality (HD)' : 'Fast (SD)');
+  for (const target of jsonScanTargets) {
+    igVersionsRegex.lastIndex = 0;
+    while ((m = igVersionsRegex.exec(target)) !== null && options.length < 6) {
+      const block = m[1];
+      const urlMatch = block.match(/"url"\s*:\s*"([^"]+)"/i);
+      if (urlMatch?.[1]) {
+        pushCandidate(urlMatch[1], options.length === 0 ? 'High quality (HD)' : 'Fast (SD)');
+      }
     }
   }
 
-  // 5. Raw direct .mp4 / .webm URLs inside markup/scripts if none found yet
+  // 5. DASH <BaseURL> MP4 entries (raw or HTML/XML-escaped)
+  if (options.length < 6) {
+    const dashBaseUrlRegex = /(?:<BaseURL>|&lt;BaseURL&gt;)(https?:[^<&\s]+?\.mp4[^<&\s]*)(?:<\/BaseURL>|&lt;\/BaseURL&gt;)/gi;
+    const normalizedDashHtml = html.replace(/\\u003C/gi, '<').replace(/\\u003E/gi, '>');
+    while ((m = dashBaseUrlRegex.exec(normalizedDashHtml)) !== null && options.length < 6) {
+      const candidate = decodeHtmlEntities(m[1]);
+      if (candidate.toLowerCase().includes('bytestart=')) continue;
+      pushCandidate(candidate, options.length === 0 ? 'High quality (HD)' : 'Video (MP4)', 'MP4');
+    }
+  }
+
+  // 6. Raw direct .mp4 / .webm URLs inside markup/scripts if none found yet
   if (options.length === 0) {
     const rawMediaRegex = /https?:\\?\/\\?\/[^"'<>\s\\]+(?:\.mp4|\.webm|\.mov)(?:\?[^"'<>\s\\]*)?/gi;
     while ((m = rawMediaRegex.exec(html)) !== null && options.length < 4) {
@@ -890,11 +910,17 @@ async function startServer() {
         return;
       }
 
+      const browserHeaders = {
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,video/*,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
+        'Upgrade-Insecure-Requests': '1',
+      };
+
       const {response, finalUrl} = await fetchWithSafeRedirects(parsedIncoming.toString(), {
-        headers: {
-          Accept: 'text/html,application/xhtml+xml,video/*,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8',
-        },
+        headers: browserHeaders,
       });
 
       if (!response.ok) {
@@ -965,7 +991,71 @@ async function startServer() {
         }
       }
 
-      const extracted = extractVideoCandidatesFromHtml(html, finalUrl);
+      let resolvedUrl = finalUrl;
+      let extracted = extractVideoCandidatesFromHtml(html, finalUrl);
+
+      // Follow og:url or canonical link once (common for Facebook /share/ links returning 200 OK)
+      if (!extracted.options.length) {
+        const canonicalRaw =
+          extractMetaContent(html, 'property', 'og:url') ??
+          html.match(/<link[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["']/i)?.[1] ??
+          null;
+        const canonicalCandidate = resolveCandidate(canonicalRaw, finalUrl);
+        if (canonicalCandidate && canonicalCandidate !== finalUrl.toString()) {
+          try {
+            const safeCanonical = await validateExternalUrl(canonicalCandidate);
+            const retry = await fetchWithSafeRedirects(safeCanonical.toString(), {
+              headers: {
+                ...browserHeaders,
+                Referer: finalUrl.toString(),
+              },
+            });
+            if (retry.response.ok) {
+              const retryHtml = await readBodyWithLimit(retry.response, MAX_HTML_BYTES);
+              const retryExtracted = extractVideoCandidatesFromHtml(retryHtml, retry.finalUrl);
+              if (retryExtracted.options.length > 0) {
+                resolvedUrl = retry.finalUrl;
+                extracted = retryExtracted;
+              }
+            } else {
+              await retry.response.body?.cancel().catch(() => {});
+            }
+          } catch {
+            // Keep original extraction result
+          }
+        }
+      }
+
+      // Facebook mobile fallback when desktop HTML yields no direct video streams
+      const hostLower = resolvedUrl.hostname.toLowerCase();
+      if (!extracted.options.length && (hostLower.includes('facebook.com') || hostLower.includes('fb.watch'))) {
+        try {
+          const mobileUrl = new URL(resolvedUrl.toString());
+          if (mobileUrl.hostname.toLowerCase().includes('facebook.com')) {
+            mobileUrl.hostname = 'm.facebook.com';
+          }
+          const safeMobile = await validateExternalUrl(mobileUrl.toString());
+          const mobileRetry = await fetchWithSafeRedirects(safeMobile.toString(), {
+            headers: {
+              ...browserHeaders,
+              'User-Agent':
+                'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+            },
+          });
+          if (mobileRetry.response.ok) {
+            const mobileHtml = await readBodyWithLimit(mobileRetry.response, MAX_HTML_BYTES);
+            const mobileExtracted = extractVideoCandidatesFromHtml(mobileHtml, mobileRetry.finalUrl);
+            if (mobileExtracted.options.length > 0) {
+              resolvedUrl = mobileRetry.finalUrl;
+              extracted = mobileExtracted;
+            }
+          } else {
+            await mobileRetry.response.body?.cancel().catch(() => {});
+          }
+        } catch {
+          // Keep original extraction result
+        }
+      }
 
       if (!extracted.options.length) {
         res.status(422).json({
@@ -977,7 +1067,7 @@ async function startServer() {
       const result: ProcessResult = {
         title: extracted.title,
         thumbnail: extracted.thumbnail,
-        sourceHost: finalUrl.hostname.replace(/^www\./, ''),
+        sourceHost: resolvedUrl.hostname.replace(/^www\./, ''),
         options: extracted.options,
       };
       res.json(result);

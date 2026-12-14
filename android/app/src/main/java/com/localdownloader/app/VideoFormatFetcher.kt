@@ -50,7 +50,9 @@ object VideoFormatFetcher {
             rawUrl.contains("fb.watch", ignoreCase = true) ||
             rawUrl.contains("vm.tiktok.com", ignoreCase = true) ||
             rawUrl.contains("vt.tiktok.com", ignoreCase = true) ||
-            rawUrl.contains("youtu.be", ignoreCase = true)
+            rawUrl.contains("youtu.be", ignoreCase = true) ||
+            rawUrl.contains("instagram.com", ignoreCase = true) ||
+            rawUrl.contains("facebook.com", ignoreCase = true)
 
         if (!shouldResolve) return rawUrl
 
@@ -59,10 +61,35 @@ object VideoFormatFetcher {
                 .url(rawUrl)
                 .header("User-Agent", DESKTOP_UA)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Sec-Fetch-Dest", "document")
+                .header("Sec-Fetch-Mode", "navigate")
+                .header("Sec-Fetch-Site", "none")
+                .header("Upgrade-Insecure-Requests", "1")
                 .build()
             httpClient.newCall(req).execute().use { res ->
                 val finalUrl = res.request.url.toString()
-                if (isValidWebUrl(finalUrl)) finalUrl else rawUrl
+                if (finalUrl.contains("/reel/") || finalUrl.contains("/watch") || finalUrl.contains("/videos/")) {
+                    return finalUrl
+                }
+                val html = res.body?.string().orEmpty()
+                // Check og:url or canonical link when /share/ returns 200 OK instead of 302
+                val ogUrl = Regex(
+                    """property=["']og:url["'][^>]*content=["']([^"']+)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.get(1)
+                val canonical = Regex(
+                    """rel=["']canonical["'][^>]*href=["']([^"']+)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.get(1)
+                val candidate = listOfNotNull(ogUrl, canonical)
+                    .map { it.replace("&amp;", "&").trim() }
+                    .firstOrNull { isValidWebUrl(it) && !it.contains("/login") && !it.contains("/share/") }
+                when {
+                    candidate != null -> candidate
+                    isValidWebUrl(finalUrl) -> finalUrl
+                    else -> rawUrl
+                }
             }
         } catch (_: Exception) {
             rawUrl
