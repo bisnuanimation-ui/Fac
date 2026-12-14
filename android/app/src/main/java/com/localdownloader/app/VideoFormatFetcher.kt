@@ -85,33 +85,27 @@ object VideoFormatFetcher {
             val options = mutableListOf<FormatOption>()
             val seenHeights = mutableSetOf<Int>()
 
-            // Dynamically extract unique video resolutions sorted highest -> lowest
-            val videoHeights = formats
+            // High Resolution section (4K, 2K, 1080p)
+            val highTargets = listOf(2160, 1440, 1080)
+            // Low / Standard Resolution section (720p, 480p, 360p, 240p)
+            val lowTargets = listOf(720, 480, 360, 240)
+
+            val availableHeights = formats
                 .filter { (it.height ?: 0) >= 144 && (it.vcodec ?: "none") != "none" }
-                .groupBy { it.height ?: 0 }
-                .keys
-                .sortedDescending()
+                .mapNotNull { it.height }
+                .toSet()
 
-            for (height in videoHeights) {
-                if (!seenHeights.add(height)) continue
-                val tier = when {
-                    height >= 2160 -> "4K (${height}p)"
-                    height >= 1440 -> "2K (${height}p)"
-                    height >= 1080 -> "Full HD (${height}p)"
-                    height >= 720 -> "HD (${height}p)"
-                    height >= 480 -> "SD (${height}p)"
-                    else -> "Fast (${height}p)"
-                }
-
+            fun addResolutionOption(height: Int, section: String, labelText: String) {
+                if (!seenHeights.add(height)) return
                 val sample = formats
-                    .filter { it.height == height }
+                    .filter { it.height != null && kotlin.math.abs(it.height!! - height) <= 40 }
                     .maxByOrNull { it.fileSizeApproximate }
                 val approxSize = sample?.fileSizeApproximate?.takeIf { it > 0L }
 
                 options.add(
                     FormatOption(
                         id = "v_$height",
-                        label = "Video · $tier",
+                        label = "$section · $labelText",
                         formatSelector = "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=$height]+bestaudio/best[height<=$height]/best",
                         isAudio = false,
                         ext = "mp4",
@@ -120,48 +114,41 @@ object VideoFormatFetcher {
                 )
             }
 
-            // If no explicit heights returned (common on some Reels), add Best Video
-            if (options.isEmpty()) {
-                options.add(
-                    FormatOption(
-                        id = "v_best",
-                        label = "Video · Best available (MP4)",
-                        formatSelector = "best",
-                        isAudio = false,
-                        ext = "mp4"
-                    )
-                )
+            // Add High Resolution options (only real ones if available, else clean standard choices)
+            val highList = if (availableHeights.isNotEmpty()) {
+                highTargets.filter { target -> availableHeights.any { it >= target - 40 } }
+            } else {
+                highTargets
+            }
+            for (h in highList) {
+                val name = when (h) {
+                    2160 -> "4K (2160p)"
+                    1440 -> "2K (1440p)"
+                    else -> "Full HD (1080p)"
+                }
+                addResolutionOption(h, "High Res", name)
             }
 
-            // Add Audio extraction options
+            // Always include Low / Standard Resolution options (safe for every phone)
+            for (h in lowTargets) {
+                val name = when (h) {
+                    720 -> "720p HD"
+                    480 -> "480p SD"
+                    360 -> "360p Fast"
+                    else -> "240p Small"
+                }
+                addResolutionOption(h, "Low Res", name)
+            }
+
+            // Single Audio option only
             options.add(
                 FormatOption(
-                    id = "a_mp3_320",
-                    label = "Audio · MP3 320 kbps",
-                    formatSelector = "bestaudio/best",
-                    isAudio = true,
-                    ext = "mp3",
-                    audioQuality = "320K"
-                )
-            )
-            options.add(
-                FormatOption(
-                    id = "a_mp3_192",
-                    label = "Audio · MP3 192 kbps",
+                    id = "a_mp3",
+                    label = "Audio · MP3",
                     formatSelector = "bestaudio/best",
                     isAudio = true,
                     ext = "mp3",
                     audioQuality = "192K"
-                )
-            )
-            options.add(
-                FormatOption(
-                    id = "a_m4a",
-                    label = "Audio · M4A Original",
-                    formatSelector = "bestaudio[ext=m4a]/bestaudio/best",
-                    isAudio = true,
-                    ext = "m4a",
-                    audioQuality = "0"
                 )
             )
 
@@ -171,7 +158,7 @@ object VideoFormatFetcher {
                 options = options
             )
         } catch (_: Exception) {
-            fallbackMetadata(resolvedUrl, "Could not read exact format list — fallback ready")
+            fallbackMetadata(resolvedUrl, "Choose High or Low resolution")
         }
     }
 
@@ -182,36 +169,57 @@ object VideoFormatFetcher {
             note = note,
             options = listOf(
                 FormatOption(
+                    id = "f_2160",
+                    label = "High Res · 4K (2160p)",
+                    formatSelector = "bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/best[height<=2160]/best",
+                    isAudio = false,
+                    ext = "mp4"
+                ),
+                FormatOption(
+                    id = "f_1440",
+                    label = "High Res · 2K (1440p)",
+                    formatSelector = "bestvideo[height<=1440][ext=mp4]+bestaudio[ext=m4a]/best[height<=1440]/best",
+                    isAudio = false,
+                    ext = "mp4"
+                ),
+                FormatOption(
                     id = "f_1080",
-                    label = "Video · Full HD (1080p)",
+                    label = "High Res · Full HD (1080p)",
                     formatSelector = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080]/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
                 FormatOption(
                     id = "f_720",
-                    label = "Video · HD (720p)",
+                    label = "Low Res · 720p HD",
                     formatSelector = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
                 FormatOption(
                     id = "f_480",
-                    label = "Video · SD (480p)",
+                    label = "Low Res · 480p SD",
                     formatSelector = "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
                 FormatOption(
-                    id = "f_best",
-                    label = "Video · Best available (MP4)",
-                    formatSelector = "best",
+                    id = "f_360",
+                    label = "Low Res · 360p Fast",
+                    formatSelector = "bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best[height<=360]/best",
+                    isAudio = false,
+                    ext = "mp4"
+                ),
+                FormatOption(
+                    id = "f_240",
+                    label = "Low Res · 240p Small",
+                    formatSelector = "bestvideo[height<=240][ext=mp4]+bestaudio[ext=m4a]/best[height<=240]/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
                 FormatOption(
                     id = "f_mp3",
-                    label = "Audio · MP3 192 kbps",
+                    label = "Audio · MP3",
                     formatSelector = "bestaudio/best",
                     isAudio = true,
                     ext = "mp3",

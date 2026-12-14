@@ -32,4 +32,29 @@
         <key>telegram_url</key>
         <value>https://t.me/vBnCZb49IpVlYTJl</value>
     </entry>
+    <!-- Live remote notification & update trigger keys -->
+    <entry>
+        <key>latest_version_code</key>
+        <value>1</value>
+    </entry>
+    <entry>
+        <key>update_url</key>
+        <value>https://t.me/vBnCZb49IpVlYTJl</value>
+    </entry>
+    <entry>
+        <key>notification_id</key>
+        <value></value>
+    </entry>
+    <entry>
+        <key>notification_title</key>
+        <value></value>
+    </entry>
+    <entry>
+        <key>notification_message</key>
+        <value></value>
+    </entry>
+    <entry>
+        <key>notification_action_url</key>
+        <value></value>
+    </entry>
 </defaultsMap>

@@ -1002,69 +1002,56 @@ export default function App() {
             )}
 
             {downloadMode === 'video' ? (
-              <div className="mt-3 max-h-[42vh] overflow-y-auto flex flex-col gap-3">
-                {result.options.filter((o) => o.kind !== 'audio').length > 1 && (
-                  <div className="rounded-2xl border border-[#EFEFEB] divide-y divide-[#F3F3F0] overflow-hidden">
-                    {result.options
-                      .map((opt, idx) => ({opt, idx}))
-                      .filter((item) => item.opt.kind !== 'audio')
-                      .map(({opt, idx}) => {
-                        const active = idx === selectedIndex;
-                        const optSize = formatBytes(opt.sizeBytes);
-                        return (
-                          <button
-                            key={opt.url}
-                            type="button"
-                            onClick={() => {
-                              setSelectedIndex(idx);
-                              setCustomHeight(0);
-                            }}
-                            className={`w-full min-h-[48px] px-4 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                              active ? 'bg-[#F7F7F5]' : 'bg-white hover:bg-[#FAFAFA]'
-                            }`}
-                          >
-                            <div className="text-left min-w-0">
-                              <p className="text-[14px] font-medium text-[#111111] truncate">
-                                {opt.label}
-                              </p>
-                              <p className="text-[12px] text-[#666662] tabular-nums">
-                                {opt.format}
-                                {optSize ? ` · ${optSize}` : ''}
-                              </p>
-                            </div>
-                            <span
-                              className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
-                                active
-                                  ? 'bg-[#111111] text-white'
-                                  : 'border border-[#CBCBC6] bg-white'
-                              }`}
-                            >
-                              {active && <Check className="w-3 h-3 stroke-[2.5]" />}
-                            </span>
-                          </button>
-                        );
-                      })}
-                  </div>
-                )}
-
+              <div className="mt-3 max-h-[42vh] overflow-y-auto flex flex-col gap-3.5">
                 <div>
-                  <p className="text-[12px] font-medium text-[#666662] mb-2">Resolution</p>
+                  <p className="text-[12px] font-medium text-[#666662] mb-2">High Resolution</p>
                   <div className="grid grid-cols-3 gap-1.5">
                     {[
-                      {label: 'Auto', height: 0},
-                      {label: '2160p', height: 2160},
-                      {label: '1440p', height: 1440},
-                      {label: '1080p', height: 1080},
-                      {label: '720p', height: 720},
-                      {label: '480p', height: 480},
+                      {label: '4K · 2160p', height: 2160},
+                      {label: '2K · 1440p', height: 1440},
+                      {label: '1080p HD', height: 1080},
                     ].map((res) => {
                       const active = customHeight === res.height;
                       return (
                         <button
                           key={res.height}
                           type="button"
-                          onClick={() => setCustomHeight(res.height)}
-                          className={`min-h-[40px] px-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer tabular-nums ${
+                          onClick={() => {
+                            setSelectedIndex(0);
+                            setCustomHeight(res.height);
+                          }}
+                          className={`min-h-[42px] px-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer tabular-nums ${
+                            active
+                              ? 'bg-[#111111] text-white'
+                              : 'bg-[#F4F4F1] text-[#3A3A37] hover:bg-[#E9E9E4]'
+                          }`}
+                        >
+                          {res.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-[12px] font-medium text-[#666662] mb-2">Low Resolution</p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {[
+                      {label: '720p HD', height: 720},
+                      {label: '480p SD', height: 480},
+                      {label: '360p Fast', height: 360},
+                      {label: '240p Small', height: 240},
+                    ].map((res) => {
+                      const active = customHeight === res.height;
+                      return (
+                        <button
+                          key={res.height}
+                          type="button"
+                          onClick={() => {
+                            setSelectedIndex(0);
+                            setCustomHeight(res.height);
+                          }}
+                          className={`min-h-[42px] px-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer tabular-nums ${
                             active
                               ? 'bg-[#111111] text-white'
                               : 'bg-[#F4F4F1] text-[#3A3A37] hover:bg-[#E9E9E4]'
@@ -1078,41 +1065,16 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div className="mt-3 rounded-2xl border border-[#EFEFEB] divide-y divide-[#F3F3F0] overflow-hidden">
-                {[
-                  {id: 'mp3-320' as const, title: 'MP3 · 320 kbps', meta: 'High quality'},
-                  {id: 'mp3-192' as const, title: 'MP3 · 192 kbps', meta: 'Balanced'},
-                  {id: 'mp3-128' as const, title: 'MP3 · 128 kbps', meta: 'Smaller file'},
-                  {id: 'm4a' as const, title: 'M4A · 192 kbps', meta: 'Original container'},
-                ].map((item) => {
-                  const active = audioPreset === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setAudioPreset(item.id)}
-                      className={`w-full min-h-[50px] px-4 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                        active ? 'bg-[#F7F7F5]' : 'bg-white hover:bg-[#FAFAFA]'
-                      }`}
-                    >
-                      <div className="text-left min-w-0">
-                        <p className="text-[14px] font-medium text-[#111111] tabular-nums">
-                          {item.title}
-                        </p>
-                        <p className="text-[12px] text-[#666662]">{item.meta}</p>
-                      </div>
-                      <span
-                        className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
-                          active
-                            ? 'bg-[#111111] text-white'
-                            : 'border border-[#CBCBC6] bg-white'
-                        }`}
-                      >
-                        {active && <Check className="w-3 h-3 stroke-[2.5]" />}
-                      </span>
-                    </button>
-                  );
-                })}
+              <div className="mt-3 rounded-2xl border border-[#EFEFEB] overflow-hidden">
+                <div className="w-full min-h-[54px] px-4 flex items-center justify-between gap-3 bg-[#F7F7F5]">
+                  <div className="text-left min-w-0">
+                    <p className="text-[14px] font-medium text-[#111111]">Audio · MP3</p>
+                    <p className="text-[12px] text-[#666662]">192 kbps · Compatible on all phones</p>
+                  </div>
+                  <span className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 bg-[#111111] text-white">
+                    <Check className="w-3 h-3 stroke-[2.5]" />
+                  </span>
+                </div>
               </div>
             )}
 

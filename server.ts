@@ -1005,7 +1005,7 @@ async function startServer() {
       return;
     }
 
-    const allowedHeights = new Set([2160, 1440, 1080, 720, 480, 360]);
+    const allowedHeights = new Set([2160, 1440, 1080, 720, 480, 360, 240]);
     const validTargetHeight = allowedHeights.has(rawTargetHeight) ? rawTargetHeight : 0;
     const validBitrate = [128, 192, 320].includes(rawAudioBitrate) ? rawAudioBitrate : 192;
 
