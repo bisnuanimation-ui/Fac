@@ -2,7 +2,7 @@
   "id": "/",
   "name": "local downloader",
   "short_name": "local downloader",
-  "description": "লিংক পেস্ট বা শেয়ার করে দ্রুত ভিডিও ও অডিও ডাউনলোড করার সহজ অ্যাপ।",
+  "description": "Share or paste a video link to pick a quality and save it directly to your phone.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

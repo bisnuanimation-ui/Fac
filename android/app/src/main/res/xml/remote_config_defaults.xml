@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<defaultsMap>
+    <entry>
+        <key>default_video_quality</key>
+        <value>720</value>
+    </entry>
+    <entry>
+        <key>enable_audio_tab</key>
+        <value>true</value>
+    </entry>
+    <entry>
+        <key>show_community_section</key>
+        <value>true</value>
+    </entry>
+    <entry>
+        <key>auto_fetch_on_share</key>
+        <value>true</value>
+    </entry>
+    <entry>
+        <key>maintenance_mode</key>
+        <value>false</value>
+    </entry>
+    <entry>
+        <key>app_notice_message</key>
+        <value></value>
+    </entry>
+    <entry>
+        <key>facebook_url</key>
+        <value>https://www.facebook.com/share/1A3LRdQkkb/</value>
+    </entry>
+    <entry>
+        <key>telegram_url</key>
+        <value>https://t.me/vBnCZb49IpVlYTJl</value>
+    </entry>
+</defaultsMap>

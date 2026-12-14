@@ -67,4 +67,13 @@ dependencies {
     // On-device yt-dlp + ffmpeg engine (no external server, no login required)
     implementation "io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid"
     implementation "io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid"
+
+    // Firebase Remote Config
+    implementation platform('com.google.firebase:firebase-bom:33.1.2')
+    implementation 'com.google.firebase:firebase-config-ktx'
+}
+
+// Apply Google Services plugin automatically when google-services.json is placed in android/app/
+if (file("google-services.json").exists()) {
+    apply plugin: 'com.google.gms.google-services'
 }

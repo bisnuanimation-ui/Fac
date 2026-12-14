@@ -8,16 +8,16 @@
     android:padding="20dp">
 
     <View
-        android:layout_width="40dp"
+        android:layout_width="36dp"
         android:layout_height="4dp"
         android:layout_gravity="center_horizontal"
-        android:layout_marginBottom="16dp"
+        android:layout_marginBottom="14dp"
         android:background="@color/border_subtle" />
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Choose resolution / format"
+        android:text="Download"
         android:textColor="@color/ink_primary"
         android:textSize="18sp"
         android:textStyle="bold" />
@@ -26,12 +26,36 @@
         android:id="@+id/tvVideoTitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:layout_marginBottom="12dp"
         android:ellipsize="end"
         android:maxLines="2"
         android:textColor="@color/ink_secondary"
         android:textSize="13sp" />
+
+    <!-- Fast inline fetching state (Snaptube-style compact sheet) -->
+    <LinearLayout
+        android:id="@+id/layoutSheetLoading"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingVertical="18dp"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:indeterminate="true" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:text="Fetching available qualities..."
+            android:textColor="@color/ink_secondary"
+            android:textSize="14sp" />
+    </LinearLayout>
 
     <ScrollView
         android:id="@+id/scrollFormats"
@@ -44,16 +68,35 @@
             android:layout_height="wrap_content" />
     </ScrollView>
 
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/btnStartDownload"
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="50dp"
+        android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
-        android:backgroundTint="@color/ink_primary"
-        android:text="@string/btn_download"
-        android:textAllCaps="false"
-        android:textColor="@color/bg_surface"
-        android:textSize="15sp"
-        app:cornerRadius="14dp" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSheetCancel"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginEnd="8dp"
+            android:text="Cancel"
+            android:textAllCaps="false"
+            android:textColor="@color/ink_secondary"
+            android:textSize="14sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnStartDownload"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:backgroundTint="@color/ink_primary"
+            android:text="@string/btn_download"
+            android:textAllCaps="false"
+            android:textColor="@color/bg_surface"
+            android:textSize="15sp"
+            app:cornerRadius="14dp" />
+    </LinearLayout>
 
 </LinearLayout>

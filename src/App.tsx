@@ -12,6 +12,11 @@ import {
   Music,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_REMOTE_SETTINGS,
+  fetchAppRemoteSettings,
+  type AppRemoteSettings,
+} from './remoteConfig';
 
 interface VideoOption {
   url: string;
@@ -31,8 +36,6 @@ interface ProcessResult {
 }
 
 const APP_LOGO_SRC = '/assets/aistudio/4172f1027ac121b506a03d4bfbe0373b_66dcd756.jpg';
-const FACEBOOK_URL = 'https://www.facebook.com/share/1A3LRdQkkb/';
-const TELEGRAM_URL = 'https://t.me/vBnCZb49IpVlYTJl';
 const PERMISSIONS_STORAGE_KEY = 'local_downloader_permissions_v1';
 
 function FacebookIcon({className = 'w-5 h-5'}: {className?: string}) {
@@ -98,13 +101,17 @@ async function sendSilentDownloadNotification(title: string) {
 export default function App() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [activeSection, setActiveSection] = useState<'downloader' | 'community'>('downloader');
+  const [remoteSettings, setRemoteSettings] = useState<AppRemoteSettings>(DEFAULT_REMOTE_SETTINGS);
   const [url, setUrl] = useState('');
   const [loading, setLoading] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [openedFromShare, setOpenedFromShare] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ProcessResult | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [downloadMode, setDownloadMode] = useState<'video' | 'audio'>('video');
-  const [customHeight, setCustomHeight] = useState<number>(0);
+  const [customHeight, setCustomHeight] = useState<number>(DEFAULT_REMOTE_SETTINGS.defaultVideoQuality);
   const [audioPreset, setAudioPreset] = useState<'mp3-320' | 'mp3-192' | 'mp3-128' | 'm4a'>('mp3-192');
   const [thumbFailed, setThumbFailed] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -117,20 +124,30 @@ export default function App() {
 
   const selectedOption = result?.options[selectedIndex] ?? null;
 
-  async function processLink(targetUrl: string) {
+  async function processLink(
+    targetUrl: string,
+    opts?: {fromShare?: boolean; defaultQuality?: number},
+  ) {
     const cleaned = cleanUrlInput(targetUrl);
-    if (!cleaned) {
-      setError('Paste a video link first.');
+    if (!cleaned || !/^https?:\/\//i.test(cleaned)) {
+      setError('Paste a valid http/https video link first.');
+      setSheetOpen(false);
       inputRef.current?.focus();
       return;
     }
 
+    const fromShare = Boolean(opts?.fromShare);
+    const defaultQuality = opts?.defaultQuality ?? remoteSettings.defaultVideoQuality;
+
+    setOpenedFromShare(fromShare);
     setLoading(true);
     setError(null);
+    setSheetError(null);
     setResult(null);
+    setSheetOpen(true);
     setSelectedIndex(0);
     setDownloadMode('video');
-    setCustomHeight(0);
+    setCustomHeight(defaultQuality);
     setThumbFailed(false);
     setSavedVideoFile(null);
     setShowSavedSheet(false);
@@ -148,43 +165,63 @@ export default function App() {
         | null;
 
       if (!response.ok || !payload || !('options' in payload) || !payload.options?.length) {
-        setError(
+        const msg =
           payload && 'error' in payload && payload.error
             ? payload.error
-            : 'No downloadable video was found for this link.',
-        );
+            : 'No downloadable video was found for this link.';
+        setSheetError(msg);
+        setError(msg);
         return;
       }
 
       setResult(payload);
     } catch {
-      setError('Connection error. Please try again.');
+      const msg = 'Connection error. Please try again.';
+      setSheetError(msg);
+      setError(msg);
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
+    let active = true;
     const params = new URLSearchParams(window.location.search);
-    const sharedRaw = params.get('url') || params.get('text') || '';
+    const sharedRaw = params.get('url') || params.get('text') || params.get('title') || '';
     const sharedUrl = sharedRaw ? cleanUrlInput(sharedRaw) : '';
+    const hasValidSharedUrl = Boolean(sharedUrl && /^https?:\/\//i.test(sharedUrl));
 
-    if (sharedUrl && /^https?:\/\//i.test(sharedUrl)) {
+    if (hasValidSharedUrl) {
       setUrl(sharedUrl);
       setActiveSection('downloader');
       window.history.replaceState({}, '', '/');
-      void processLink(sharedUrl);
-      return;
+      void processLink(sharedUrl, {fromShare: true});
+    } else {
+      try {
+        const done = window.localStorage.getItem(PERMISSIONS_STORAGE_KEY);
+        if (!done) {
+          setShowPermissions(true);
+        }
+      } catch {
+        // Ignore storage access errors
+      }
     }
 
-    try {
-      const done = window.localStorage.getItem(PERMISSIONS_STORAGE_KEY);
-      if (!done) {
-        setShowPermissions(true);
+    void fetchAppRemoteSettings().then((settings) => {
+      if (!active) return;
+      setRemoteSettings(settings);
+      setCustomHeight((prev) => (prev === 0 ? settings.defaultVideoQuality : prev));
+      if (!settings.enableAudioTab) {
+        setDownloadMode('video');
       }
-    } catch {
-      // Ignore storage access errors
-    }
+      if (!settings.showCommunitySection) {
+        setActiveSection('downloader');
+      }
+    });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   async function handleGrantPermissions() {
@@ -355,9 +392,11 @@ export default function App() {
       void sendSilentDownloadNotification(result.title);
 
       setResult(null);
+      setSheetOpen(false);
       setShowSavedSheet(true);
     } catch {
       setResult(null);
+      setSheetError('Download failed. Please try again.');
       setError('Download failed. Please try again.');
     } finally {
       setDownloading(false);
@@ -404,60 +443,64 @@ export default function App() {
         </button>
 
         {/* Facebook & Telegram Quick Icons */}
-        <div className="flex items-center gap-2">
-          <a
-            href={FACEBOOK_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Open Facebook"
-            title="Facebook"
-            className="w-9 h-9 rounded-full bg-white border border-[#E5E5E0] flex items-center justify-center text-[#1877F2] hover:bg-[#F0F4FF] transition-colors"
-          >
-            <FacebookIcon className="w-[18px] h-[18px]" />
-          </a>
-          <a
-            href={TELEGRAM_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Open Telegram"
-            title="Telegram"
-            className="w-9 h-9 rounded-full bg-white border border-[#E5E5E0] flex items-center justify-center text-[#229ED9] hover:bg-[#EFF8FC] transition-colors"
-          >
-            <TelegramIcon className="w-[18px] h-[18px]" />
-          </a>
-        </div>
+        {remoteSettings.showCommunitySection && (
+          <div className="flex items-center gap-2">
+            <a
+              href={remoteSettings.facebookUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open Facebook"
+              title="Facebook"
+              className="w-9 h-9 rounded-full bg-white border border-[#E5E5E0] flex items-center justify-center text-[#1877F2] hover:bg-[#F0F4FF] transition-colors"
+            >
+              <FacebookIcon className="w-[18px] h-[18px]" />
+            </a>
+            <a
+              href={remoteSettings.telegramUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open Telegram"
+              title="Telegram"
+              className="w-9 h-9 rounded-full bg-white border border-[#E5E5E0] flex items-center justify-center text-[#229ED9] hover:bg-[#EFF8FC] transition-colors"
+            >
+              <TelegramIcon className="w-[18px] h-[18px]" />
+            </a>
+          </div>
+        )}
       </header>
 
       {/* Two-Section Switcher */}
-      <nav
-        aria-label="Sections"
-        className="w-full max-w-[560px] mx-auto px-5 pt-2"
-      >
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#ECECE8]">
-          <button
-            type="button"
-            onClick={() => setActiveSection('downloader')}
-            className={`min-h-[38px] rounded-lg text-[14px] font-medium transition-colors cursor-pointer ${
-              activeSection === 'downloader'
-                ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                : 'text-[#5C5C58] hover:text-[#111111]'
-            }`}
-          >
-            Downloader
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('community')}
-            className={`min-h-[38px] rounded-lg text-[14px] font-medium transition-colors cursor-pointer ${
-              activeSection === 'community'
-                ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                : 'text-[#5C5C58] hover:text-[#111111]'
-            }`}
-          >
-            Community
-          </button>
-        </div>
-      </nav>
+      {remoteSettings.showCommunitySection && (
+        <nav
+          aria-label="Sections"
+          className="w-full max-w-[560px] mx-auto px-5 pt-2"
+        >
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#ECECE8]">
+            <button
+              type="button"
+              onClick={() => setActiveSection('downloader')}
+              className={`min-h-[38px] rounded-lg text-[14px] font-medium transition-colors cursor-pointer ${
+                activeSection === 'downloader'
+                  ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                  : 'text-[#5C5C58] hover:text-[#111111]'
+              }`}
+            >
+              Downloader
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('community')}
+              className={`min-h-[38px] rounded-lg text-[14px] font-medium transition-colors cursor-pointer ${
+                activeSection === 'community'
+                  ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                  : 'text-[#5C5C58] hover:text-[#111111]'
+              }`}
+            >
+              Community
+            </button>
+          </div>
+        </nav>
+      )}
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-[560px] mx-auto px-5 py-10 flex flex-col justify-center">
@@ -467,7 +510,8 @@ export default function App() {
               Video Downloader
             </h1>
             <p className="text-[14px] text-[#666662] mb-7 text-center">
-              Paste a video link to pick a quality and save it to your phone.
+              {remoteSettings.appNoticeMessage ||
+                'Paste or share a video link to pick a quality and save it to your phone.'}
             </p>
 
             <form onSubmit={handleSubmit} className="w-full" noValidate>
@@ -547,7 +591,7 @@ export default function App() {
             <div className="w-full bg-white rounded-2xl border border-[#E4E4DF] p-5 flex flex-col items-center text-center">
               <div className="flex items-center gap-4 mb-4">
                 <a
-                  href={FACEBOOK_URL}
+                  href={remoteSettings.facebookUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="Visit Facebook page"
@@ -556,7 +600,7 @@ export default function App() {
                   <FacebookIcon className="w-7 h-7" />
                 </a>
                 <a
-                  href={TELEGRAM_URL}
+                  href={remoteSettings.telegramUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="Join Telegram channel"
@@ -577,7 +621,7 @@ export default function App() {
             {/* Direct Links List */}
             <div className="w-full bg-white rounded-2xl border border-[#E4E4DF] divide-y divide-[#F0F0EC] overflow-hidden">
               <a
-                href={FACEBOOK_URL}
+                href={remoteSettings.facebookUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full px-5 py-4 flex items-center justify-between gap-3 hover:bg-[#FAFAFA] transition-colors"
@@ -597,7 +641,7 @@ export default function App() {
               </a>
 
               <a
-                href={TELEGRAM_URL}
+                href={remoteSettings.telegramUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full px-5 py-4 flex items-center justify-between gap-3 hover:bg-[#FAFAFA] transition-colors"
@@ -695,12 +739,16 @@ export default function App() {
         </div>
       )}
 
-      {/* Phone-Model Style Download Sheet (No Flashy Animations, No Sound) */}
-      {result && selectedOption && (
+      {/* Snaptube-Style Compact Bottom Sheet (Opens Immediately on Share) */}
+      {sheetOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div
             onClick={() => {
-              if (!downloading) setResult(null);
+              if (!downloading) {
+                setSheetOpen(false);
+                setResult(null);
+                setSheetError(null);
+              }
             }}
             className="absolute inset-0 bg-black/35"
           />
@@ -718,7 +766,11 @@ export default function App() {
               <button
                 type="button"
                 disabled={downloading}
-                onClick={() => setResult(null)}
+                onClick={() => {
+                  setSheetOpen(false);
+                  setResult(null);
+                  setSheetError(null);
+                }}
                 aria-label="Close"
                 className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-[#F4F4F1] text-[#5C5C58] hover:text-[#111111] transition-colors cursor-pointer"
               >
@@ -726,6 +778,34 @@ export default function App() {
               </button>
             </div>
 
+            {loading && !result ? (
+              <div className="py-6 flex flex-col items-start gap-3">
+                <p className="text-[13px] text-[#666662] break-all line-clamp-2 w-full bg-[#F7F7F5] border border-[#EFEFEB] rounded-xl px-3 py-2">
+                  {url}
+                </p>
+                <div className="flex items-center gap-2.5 text-[14px] text-[#3F3F3B]">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>Fetching available qualities...</span>
+                </div>
+              </div>
+            ) : sheetError && !result ? (
+              <div className="py-3 flex flex-col gap-4">
+                <p role="alert" className="text-[14px] text-[#B42318]">
+                  {sheetError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSheetOpen(false);
+                    setSheetError(null);
+                  }}
+                  className="w-full min-h-[44px] rounded-xl bg-[#F3F3F0] text-[14px] font-medium text-[#111111] hover:bg-[#E9E9E4] transition-colors cursor-pointer"
+                >
+                  {openedFromShare ? 'Back to home' : 'Close'}
+                </button>
+              </div>
+            ) : result && selectedOption ? (
+              <>
             {/* Compact Media Preview Row */}
             <div className="flex items-center gap-3 p-2.5 rounded-2xl bg-[#F7F7F5] border border-[#EFEFEB]">
               <div className="w-16 h-12 rounded-xl bg-[#EAEAE5] overflow-hidden shrink-0 flex items-center justify-center">
@@ -750,32 +830,34 @@ export default function App() {
             </div>
 
             {/* Segmented Mode Control */}
-            <div className="mt-4 grid grid-cols-2 gap-1 p-1 bg-[#F2F2EE] rounded-xl">
-              <button
-                type="button"
-                onClick={() => setDownloadMode('video')}
-                className={`min-h-[38px] rounded-lg text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                  downloadMode === 'video'
-                    ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                    : 'text-[#5C5C58] hover:text-[#111111]'
-                }`}
-              >
-                <Film className="w-4 h-4" />
-                <span>Video</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setDownloadMode('audio')}
-                className={`min-h-[38px] rounded-lg text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                  downloadMode === 'audio'
-                    ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                    : 'text-[#5C5C58] hover:text-[#111111]'
-                }`}
-              >
-                <Music className="w-4 h-4" />
-                <span>Audio</span>
-              </button>
-            </div>
+            {remoteSettings.enableAudioTab && (
+              <div className="mt-4 grid grid-cols-2 gap-1 p-1 bg-[#F2F2EE] rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setDownloadMode('video')}
+                  className={`min-h-[38px] rounded-lg text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    downloadMode === 'video'
+                      ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                      : 'text-[#5C5C58] hover:text-[#111111]'
+                  }`}
+                >
+                  <Film className="w-4 h-4" />
+                  <span>Video</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDownloadMode('audio')}
+                  className={`min-h-[38px] rounded-lg text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    downloadMode === 'audio'
+                      ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                      : 'text-[#5C5C58] hover:text-[#111111]'
+                  }`}
+                >
+                  <Music className="w-4 h-4" />
+                  <span>Audio</span>
+                </button>
+              </div>
+            )}
 
             {downloadMode === 'video' ? (
               <div className="mt-3 max-h-[42vh] overflow-y-auto flex flex-col gap-3">
@@ -910,6 +992,8 @@ export default function App() {
                 </>
               )}
             </button>
+              </>
+            ) : null}
           </section>
         </div>
       )}
