@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">LinkDrop</string>
+    <string name="title_main">ভিডিও ডাউনলোডার</string>
+    <string name="hint_url">এখানে ভিডিও লিংক পেস্ট করুন</string>
+    <string name="btn_paste">পেস্ট</string>
+    <string name="btn_download">ডাউনলোড</string>
+    <string name="channel_downloads">ডাউনলোড নোটিফিকেশন</string>
+</resources>

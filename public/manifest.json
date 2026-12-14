@@ -1,0 +1,29 @@
+{
+  "id": "/",
+  "name": "LinkDrop — ভিডিও ডাউনলোডার",
+  "short_name": "LinkDrop",
+  "description": "লিংক পেস্ট বা শেয়ার করে দ্রুত ভিডিও ডাউনলোড করার সহজ অ্যাপ।",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#FAFAFA",
+  "theme_color": "#111111",
+  "orientation": "portrait-primary",
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.LinkDrop" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">@color/ink_primary</item>
+        <item name="colorOnPrimary">@color/bg_surface</item>
+        <item name="android:windowBackground">@color/bg_canvas</item>
+        <item name="android:statusBarColor">@color/bg_canvas</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/bg_canvas</item>
+    </style>
+</resources>
