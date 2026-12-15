@@ -167,15 +167,34 @@ class DownloadService : Service() {
             startForeground(PROGRESS_NOTIF_ID, initialNotif)
         }
 
+        val downloadId = "${System.currentTimeMillis()}_${url.hashCode()}"
+        val displayTitle = url.substringAfter("://").take(45)
+
         acquireLocks()
         activeDownloads.incrementAndGet()
+        DownloadHistoryManager.upsertActive(
+            id = downloadId,
+            title = displayTitle,
+            formatLabel = formatLabel,
+            isAudio = isAudio,
+            percent = 0,
+            statusMessage = "Starting download..."
+        )
 
         serviceScope.launch {
             try {
-                val savedName = VideoDownloadEngine.executeDownload(
+                val saved = VideoDownloadEngine.executeDownloadWithUri(
                     context = applicationContext,
                     spec = spec
                 ) { pct, message ->
+                    DownloadHistoryManager.upsertActive(
+                        id = downloadId,
+                        title = displayTitle,
+                        formatLabel = formatLabel,
+                        isAudio = isAudio,
+                        percent = pct,
+                        statusMessage = message
+                    )
                     val progressNotif = NotificationCompat.Builder(
                         this@DownloadService,
                         LocalDownloaderApp.DOWNLOAD_CHANNEL_ID
@@ -191,13 +210,14 @@ class DownloadService : Service() {
                     manager?.notify(PROGRESS_NOTIF_ID, progressNotif)
                 }
 
-                // Persist to local device history
+                // Persist to local device history with playable contentUri
                 DownloadHistoryManager.addEntry(
                     context = applicationContext,
-                    fileName = savedName,
+                    fileName = saved.displayName,
                     url = url,
                     formatLabel = formatLabel,
-                    isAudio = isAudio
+                    isAudio = isAudio,
+                    contentUri = saved.contentUri
                 )
 
                 val doneNotif = NotificationCompat.Builder(
@@ -207,11 +227,11 @@ class DownloadService : Service() {
                     .setSmallIcon(R.drawable.ic_download_bubble)
                     .setLargeIcon(logo)
                     .setContentTitle("Saved to device")
-                    .setContentText(savedName)
+                    .setContentText(saved.displayName)
                     .setAutoCancel(true)
                     .setSilent(true)
                     .build()
-                manager?.notify(savedName.hashCode(), doneNotif)
+                manager?.notify(saved.displayName.hashCode(), doneNotif)
             } catch (e: Exception) {
                 val errNotif = NotificationCompat.Builder(
                     this@DownloadService,
@@ -226,6 +246,7 @@ class DownloadService : Service() {
                     .build()
                 manager?.notify((System.currentTimeMillis() and 0xFFFF).toInt(), errNotif)
             } finally {
+                DownloadHistoryManager.removeActive(downloadId)
                 val remaining = activeDownloads.decrementAndGet()
                 if (remaining <= 0) {
                     activeDownloads.set(0)

@@ -36,6 +36,11 @@ object VideoDownloadEngine {
         val audioQuality: String? = null
     )
 
+    data class SavedMediaResult(
+        val displayName: String,
+        val contentUri: String
+    )
+
     private data class AttemptResult(
         val file: File?,
         val errorSummary: String? = null
@@ -45,7 +50,13 @@ object VideoDownloadEngine {
         context: Context,
         spec: DownloadRequestSpec,
         onProgress: (percent: Int, message: String) -> Unit
-    ): String {
+    ): String = executeDownloadWithUri(context, spec, onProgress).displayName
+
+    fun executeDownloadWithUri(
+        context: Context,
+        spec: DownloadRequestSpec,
+        onProgress: (percent: Int, message: String) -> Unit
+    ): SavedMediaResult {
         val tempDir = File(context.cacheDir, "ld_tmp_${System.currentTimeMillis()}").apply {
             mkdirs()
         }
@@ -120,11 +131,11 @@ object VideoDownloadEngine {
                 ?: throw IllegalStateException(formatFriendlyError(lastError))
 
             val ext = finalTemp.extension.ifBlank { if (spec.isAudio) spec.ext else "mp4" }
-            val savedName = saveToPublicMediaStore(context, finalTemp, spec.isAudio, ext)
+            val savedResult = saveToPublicMediaStore(context, finalTemp, spec.isAudio, ext)
                 ?: throw IllegalStateException("Could not save file to Gallery.")
 
             onProgress(100, "Saved")
-            return savedName
+            return savedResult
         } finally {
             tempDir.deleteRecursively()
         }
@@ -379,7 +390,7 @@ object VideoDownloadEngine {
         sourceFile: File,
         isAudio: Boolean,
         ext: String
-    ): String? {
+    ): SavedMediaResult? {
         val cleanName = sourceFile.nameWithoutExtension
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
             .take(80)
@@ -426,7 +437,7 @@ object VideoDownloadEngine {
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 resolver.update(itemUri, values, null, null)
-                finalDisplayName
+                SavedMediaResult(displayName = finalDisplayName, contentUri = itemUri.toString())
             } catch (_: Exception) {
                 resolver.delete(itemUri, null, null)
                 null
@@ -451,7 +462,16 @@ object VideoDownloadEngine {
                 arrayOf(mimeType),
                 null
             )
-            return destFile.name
+            val fileUri = try {
+                androidx.core.content.FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    destFile
+                ).toString()
+            } catch (_: Exception) {
+                android.net.Uri.fromFile(destFile).toString()
+            }
+            return SavedMediaResult(displayName = destFile.name, contentUri = fileUri)
         }
     }
 }

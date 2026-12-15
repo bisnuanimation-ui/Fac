@@ -128,7 +128,19 @@ class MainActivity : AppCompatActivity() {
         binding.switchBubble.setOnCheckedChangeListener(null)
         binding.switchBubble.isChecked = FloatingBubbleService.isRunning && canDrawOverlays()
         attachBubbleSwitchListener()
+        DownloadHistoryManager.setProgressListener {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    renderInlineHistory()
+                }
+            }
+        }
         renderInlineHistory()
+    }
+
+    override fun onPause() {
+        DownloadHistoryManager.setProgressListener(null)
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -271,16 +283,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderInlineHistory() {
+        val activeItems = DownloadHistoryManager.getActiveList()
         val items = DownloadHistoryManager.getAll(this)
-        val count = items.size
-        binding.tabHistory.text = "History ($count)"
-        binding.tvInlineHistoryCount.text =
-            "$count ${if (count == 1) "download" else "downloads"} saved on this device"
+        val totalBadge = items.size + activeItems.size
+        binding.tabHistory.text = "History ($totalBadge)"
+        binding.tvInlineHistoryCount.text = if (activeItems.isNotEmpty()) {
+            "${activeItems.size} downloading · ${items.size} saved"
+        } else {
+            "${items.size} ${if (items.size == 1) "download" else "downloads"} saved on this device"
+        }
 
         val container = binding.layoutInlineHistoryItems
         container.removeAllViews()
 
-        if (items.isEmpty()) {
+        if (activeItems.isEmpty() && items.isEmpty()) {
             binding.cardHistoryEmpty.visibility = View.VISIBLE
             binding.cardHistoryList.visibility = View.GONE
             binding.btnInlineClearHistory.visibility = View.GONE
@@ -289,22 +305,92 @@ class MainActivity : AppCompatActivity() {
 
         binding.cardHistoryEmpty.visibility = View.GONE
         binding.cardHistoryList.visibility = View.VISIBLE
-        binding.btnInlineClearHistory.visibility = View.VISIBLE
+        binding.btnInlineClearHistory.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
 
         val density = resources.displayMetrics.density
         val padV = (14 * density).toInt()
         val dateFmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+        val inkPrimary = ContextCompat.getColor(this, R.color.ink_primary)
+        val inkSecondary = ContextCompat.getColor(this, R.color.ink_secondary)
+        val dividerColor = ContextCompat.getColor(this, R.color.divider_subtle)
 
-        items.forEachIndexed { index, item ->
+        // 1. Live active downloads (shows % done and % remaining in real time)
+        activeItems.forEachIndexed { idx, active ->
+            val pct = active.percent.coerceIn(0, 100)
+            val remaining = (100 - pct).coerceAtLeast(0)
+
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, padV, 0, padV)
             }
             val titleView = TextView(this).apply {
+                text = active.title
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(inkPrimary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val metaView = TextView(this).apply {
+                text = "$pct% done · $remaining% left · ${active.formatLabel}"
+                textSize = 12f
+                setTextColor(inkSecondary)
+                setPadding(0, (3 * density).toInt(), 0, (6 * density).toInt())
+            }
+            val bar = android.widget.ProgressBar(
+                this,
+                null,
+                android.R.attr.progressBarStyleHorizontal
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (6 * density).toInt()
+                )
+                max = 100
+                progress = pct
+                isIndeterminate = pct == 0
+                progressTintList = android.content.res.ColorStateList.valueOf(inkPrimary)
+            }
+
+            row.addView(titleView)
+            row.addView(metaView)
+            row.addView(bar)
+            container.addView(row)
+
+            if (idx < activeItems.lastIndex || items.isNotEmpty()) {
+                val divider = View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        1
+                    )
+                    setBackgroundColor(dividerColor)
+                }
+                container.addView(divider)
+            }
+        }
+
+        // 2. Completed downloads with direct Play button
+        items.forEachIndexed { index, item ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, padV, 0, padV)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { playHistoryItem(item) }
+            }
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (10 * density).toInt()
+                }
+            }
+            val titleView = TextView(this).apply {
                 text = item.fileName
                 textSize = 14f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(ContextCompat.getColor(context, R.color.ink_primary))
+                setTextColor(inkPrimary)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -319,11 +405,36 @@ class MainActivity : AppCompatActivity() {
                     whenStr.takeIf { it.isNotBlank() }
                 ).joinToString(" · ")
                 textSize = 12f
-                setTextColor(ContextCompat.getColor(context, R.color.ink_secondary))
+                setTextColor(inkSecondary)
                 setPadding(0, (2 * density).toInt(), 0, 0)
             }
-            row.addView(titleView)
-            row.addView(metaView)
+            textCol.addView(titleView)
+            textCol.addView(metaView)
+
+            val playBtn = MaterialButton(
+                this,
+                null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle
+            ).apply {
+                text = "Play"
+                isAllCaps = false
+                textSize = 12f
+                setTextColor(inkPrimary)
+                strokeColor = android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(context, R.color.border_subtle)
+                )
+                cornerRadius = (10 * density).toInt()
+                minimumWidth = 0
+                minWidth = 0
+                minHeight = 0
+                insetTop = 0
+                insetBottom = 0
+                setPadding((14 * density).toInt(), (7 * density).toInt(), (14 * density).toInt(), (7 * density).toInt())
+                setOnClickListener { playHistoryItem(item) }
+            }
+
+            row.addView(textCol)
+            row.addView(playBtn)
             container.addView(row)
 
             if (index < items.lastIndex) {
@@ -332,10 +443,60 @@ class MainActivity : AppCompatActivity() {
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         1
                     )
-                    setBackgroundColor(ContextCompat.getColor(context, R.color.divider_subtle))
+                    setBackgroundColor(dividerColor)
                 }
                 container.addView(divider)
             }
+        }
+    }
+
+    private fun playHistoryItem(item: DownloadHistoryItem) {
+        val mimeType = if (item.isAudio) "audio/*" else "video/*"
+        var playUri: Uri? = item.contentUri.takeIf { it.isNotBlank() }?.let {
+            try { Uri.parse(it) } catch (_: Exception) { null }
+        }
+
+        // Fallback lookup in MediaStore for older entries saved before contentUri tracking
+        if (playUri == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            playUri = findMediaStoreUri(item.fileName, item.isAudio)
+        }
+
+        if (playUri == null) {
+            Toast.makeText(this, "File not found on device.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        try {
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(playUri, mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(viewIntent, "Play with"))
+        } catch (_: Exception) {
+            Toast.makeText(this, "No player app found to open this file.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun findMediaStoreUri(fileName: String, isAudio: Boolean): Uri? {
+        return try {
+            val collection = if (isAudio) {
+                android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            } else {
+                android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            }
+            val projection = arrayOf(android.provider.MediaStore.MediaColumns._ID)
+            val selection = "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} = ?"
+            val args = arrayOf(fileName)
+            contentResolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(0)
+                    android.content.ContentUris.withAppendedId(collection, id)
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

@@ -3,6 +3,7 @@ package com.localdownloader.app
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 data class DownloadHistoryItem(
     val id: String,
@@ -10,7 +11,18 @@ data class DownloadHistoryItem(
     val url: String,
     val formatLabel: String,
     val isAudio: Boolean,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val contentUri: String = ""
+)
+
+data class ActiveDownloadItem(
+    val id: String,
+    val title: String,
+    val formatLabel: String,
+    val isAudio: Boolean,
+    val percent: Int,
+    val statusMessage: String,
+    val startedAtMs: Long
 )
 
 object DownloadHistoryManager {
@@ -18,6 +30,45 @@ object DownloadHistoryManager {
     private const val PREFS_NAME = "local_downloader_history_prefs"
     private const val KEY_ITEMS = "history_items_json"
     private const val MAX_ITEMS = 100
+
+    private val activeDownloads = ConcurrentHashMap<String, ActiveDownloadItem>()
+
+    @Volatile
+    private var progressListener: (() -> Unit)? = null
+
+    fun setProgressListener(listener: (() -> Unit)?) {
+        progressListener = listener
+    }
+
+    fun upsertActive(
+        id: String,
+        title: String,
+        formatLabel: String,
+        isAudio: Boolean,
+        percent: Int,
+        statusMessage: String
+    ) {
+        val existing = activeDownloads[id]
+        activeDownloads[id] = ActiveDownloadItem(
+            id = id,
+            title = title,
+            formatLabel = formatLabel,
+            isAudio = isAudio,
+            percent = percent.coerceIn(0, 100),
+            statusMessage = statusMessage,
+            startedAtMs = existing?.startedAtMs ?: System.currentTimeMillis()
+        )
+        progressListener?.invoke()
+    }
+
+    fun removeActive(id: String) {
+        activeDownloads.remove(id)
+        progressListener?.invoke()
+    }
+
+    fun getActiveList(): List<ActiveDownloadItem> {
+        return activeDownloads.values.sortedByDescending { it.startedAtMs }
+    }
 
     fun getAll(context: Context): List<DownloadHistoryItem> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -34,7 +85,8 @@ object DownloadHistoryManager {
                         url = obj.optString("url"),
                         formatLabel = obj.optString("formatLabel"),
                         isAudio = obj.optBoolean("isAudio", false),
-                        timestampMs = obj.optLong("timestampMs", 0L)
+                        timestampMs = obj.optLong("timestampMs", 0L),
+                        contentUri = obj.optString("contentUri", "")
                     )
                 )
             }
@@ -49,7 +101,8 @@ object DownloadHistoryManager {
         fileName: String,
         url: String,
         formatLabel: String,
-        isAudio: Boolean
+        isAudio: Boolean,
+        contentUri: String = ""
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val current = getAll(context).toMutableList()
@@ -59,7 +112,8 @@ object DownloadHistoryManager {
             url = url,
             formatLabel = formatLabel,
             isAudio = isAudio,
-            timestampMs = System.currentTimeMillis()
+            timestampMs = System.currentTimeMillis(),
+            contentUri = contentUri
         )
         current.add(0, entry)
         val trimmed = current.take(MAX_ITEMS)
@@ -74,11 +128,13 @@ object DownloadHistoryManager {
                     put("formatLabel", item.formatLabel)
                     put("isAudio", item.isAudio)
                     put("timestampMs", item.timestampMs)
+                    put("contentUri", item.contentUri)
                 }
             )
         }
 
         prefs.edit().putString(KEY_ITEMS, array.toString()).apply()
+        progressListener?.invoke()
     }
 
     fun clearAll(context: Context) {
@@ -86,5 +142,6 @@ object DownloadHistoryManager {
             .edit()
             .remove(KEY_ITEMS)
             .apply()
+        progressListener?.invoke()
     }
 }
