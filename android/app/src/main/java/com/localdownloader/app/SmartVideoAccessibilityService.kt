@@ -253,17 +253,10 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         if (copyNode != null && copyNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             handler.postDelayed({
                 isCapturingLink = false
-                val copied = readClipboardUrl()
-                if (VideoFormatFetcher.isValidWebUrl(copied)) {
-                    openResolutionSheet(copied)
-                } else {
-                    Toast.makeText(
-                        this,
-                        "Link not copied. Tap Share → local downloader.",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }, 260L)
+                // Launch ShareOverlayActivity in the foreground so Android 13 allows
+                // reading the newly copied URL from the clipboard with zero restriction!
+                openResolutionSheet(videoUrl = null, readFromClipboard = true)
+            }, 300L)
             return
         }
 
@@ -279,12 +272,17 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun openResolutionSheet(videoUrl: String) {
+    private fun openResolutionSheet(videoUrl: String?, readFromClipboard: Boolean = false) {
         hideImmediately()
         val intent = Intent(this, ShareOverlayActivity::class.java).apply {
-            action = Intent.ACTION_SEND
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, videoUrl)
+            if (!videoUrl.isNullOrBlank()) {
+                action = Intent.ACTION_SEND
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, videoUrl)
+            }
+            if (readFromClipboard) {
+                putExtra(ShareOverlayActivity.EXTRA_READ_CLIPBOARD, true)
+            }
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         try {

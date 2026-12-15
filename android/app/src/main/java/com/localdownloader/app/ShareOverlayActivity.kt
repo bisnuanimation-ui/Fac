@@ -1,5 +1,7 @@
 package com.localdownloader.app
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -11,19 +13,29 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
-import com.localdownloader.app.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Transparent overlay activity triggered directly by Share (ACTION_SEND) from Facebook, YouTube, etc.
- * Shows ONLY the compact resolution BottomSheet directly over the source app and closes immediately
- * after starting the background download — the user never enters MainActivity.
+ * Transparent overlay activity triggered directly by:
+ *  - Android Share (ACTION_SEND)
+ *  - Floating download button (EXTRA_READ_CLIPBOARD = true, which safely reads the
+ *    newly copied YouTube URL once this foreground activity gains window focus,
+ *    bypassing Android 10+/13 background clipboard restrictions).
+ *
+ * Tapping any resolution option starts the background download immediately and closes.
  */
 class ShareOverlayActivity : AppCompatActivity() {
 
+    companion object {
+        const val EXTRA_READ_CLIPBOARD = "extra_read_clipboard"
+    }
+
     private var sheetDialog: BottomSheetDialog? = null
+    private var pendingClipboardRead = false
+    private var sheetOpened = false
+    private var downloadStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,15 +47,46 @@ class ShareOverlayActivity : AppCompatActivity() {
         }
 
         val cleanedUrl = VideoFormatFetcher.extractFirstUrl(sharedText)
-        if (!VideoFormatFetcher.isValidWebUrl(cleanedUrl)) {
-            Toast.makeText(this, "No valid video link found.", Toast.LENGTH_SHORT).show()
-            finish()
+        if (VideoFormatFetcher.isValidWebUrl(cleanedUrl)) {
+            RemoteConfigManager.fetchAndActivate(applicationContext)
+            sheetOpened = true
+            showOverlaySheet(cleanedUrl)
             return
         }
 
-        // Load latest cached/remote settings quietly
-        RemoteConfigManager.fetchAndActivate(applicationContext)
-        showOverlaySheet(cleanedUrl)
+        if (intent?.getBooleanExtra(EXTRA_READ_CLIPBOARD, false) == true) {
+            pendingClipboardRead = true
+            RemoteConfigManager.fetchAndActivate(applicationContext)
+            return
+        }
+
+        Toast.makeText(this, "No valid video link found.", Toast.LENGTH_SHORT).show()
+        finish()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && pendingClipboardRead && !sheetOpened) {
+            pendingClipboardRead = false
+            val clipUrl = readClipboardUrl()
+            if (VideoFormatFetcher.isValidWebUrl(clipUrl)) {
+                sheetOpened = true
+                showOverlaySheet(clipUrl)
+            } else {
+                Toast.makeText(this, "No video link copied yet.", Toast.LENGTH_SHORT).show()
+                finish()
+            }
+        }
+    }
+
+    private fun readClipboardUrl(): String {
+        return try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val text = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            VideoFormatFetcher.extractFirstUrl(text)
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun showOverlaySheet(url: String) {
@@ -84,16 +127,9 @@ class ShareOverlayActivity : AppCompatActivity() {
 
                 if (!dialog.isShowing || isFinishing) return@launch
 
-                val getSelectedOption = QualitySheetBinder.bind(
-                    context = this@ShareOverlayActivity,
-                    sheetView = view,
-                    metadata = metadata,
-                    settings = RemoteConfigManager.current()
-                )
-
-                btnStart.isEnabled = true
-                btnStart.setOnClickListener {
-                    val selectedOption = getSelectedOption()
+                fun startDownloadNow(selectedOption: FormatOption) {
+                    if (downloadStarted) return
+                    downloadStarted = true
                     val serviceIntent = Intent(this@ShareOverlayActivity, DownloadService::class.java).apply {
                         action = DownloadService.ACTION_START_DOWNLOAD
                         putExtra(DownloadService.EXTRA_URL, metadata.resolvedUrl)
@@ -106,10 +142,23 @@ class ShareOverlayActivity : AppCompatActivity() {
                     ContextCompat.startForegroundService(this@ShareOverlayActivity, serviceIntent)
                     Toast.makeText(
                         this@ShareOverlayActivity,
-                        "Downloading in background...",
+                        "Downloading (${selectedOption.label})...",
                         Toast.LENGTH_SHORT
                     ).show()
                     dialog.dismiss()
+                }
+
+                val getSelectedOption = QualitySheetBinder.bind(
+                    context = this@ShareOverlayActivity,
+                    sheetView = view,
+                    metadata = metadata,
+                    settings = RemoteConfigManager.current(),
+                    onOptionPicked = { option -> startDownloadNow(option) }
+                )
+
+                btnStart.isEnabled = true
+                btnStart.setOnClickListener {
+                    startDownloadNow(getSelectedOption())
                 }
             } catch (e: Exception) {
                 Toast.makeText(

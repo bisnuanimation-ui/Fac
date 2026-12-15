@@ -22,7 +22,8 @@ object QualitySheetBinder {
         context: Context,
         sheetView: View,
         metadata: MediaMetadata,
-        settings: RemoteSettings
+        settings: RemoteSettings,
+        onOptionPicked: ((FormatOption) -> Unit)? = null
     ): () -> FormatOption {
         val tvTitle = sheetView.findViewById<TextView>(R.id.tvVideoTitle)
         val tvSourceHost = sheetView.findViewById<TextView>(R.id.tvSourceHost)
@@ -122,18 +123,8 @@ object QualitySheetBinder {
             renderMode()
         }
 
-        resButtons.forEach { (height, btn) ->
-            btn.setOnClickListener {
-                selectedHeight = height
-                renderResButtons()
-            }
-        }
-
-        renderMode()
-        renderResButtons()
-
-        return {
-            if (selectedModeAudio) {
+        fun buildSelectedOption(): FormatOption {
+            return if (selectedModeAudio) {
                 metadata.options.firstOrNull { it.isAudio }
                     ?: FormatOption(
                         id = "audio_mp3_192",
@@ -162,5 +153,25 @@ object QualitySheetBinder {
                 )
             }
         }
+
+        resButtons.forEach { (height, btn) ->
+            btn.setOnClickListener {
+                selectedModeAudio = false
+                selectedHeight = height
+                renderResButtons()
+                onOptionPicked?.invoke(buildSelectedOption())
+            }
+        }
+
+        layoutAudio.setOnClickListener {
+            selectedModeAudio = true
+            renderMode()
+            onOptionPicked?.invoke(buildSelectedOption())
+        }
+
+        renderMode()
+        renderResButtons()
+
+        return ::buildSelectedOption
     }
 }
