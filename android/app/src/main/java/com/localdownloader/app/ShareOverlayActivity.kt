@@ -116,8 +116,9 @@ class ShareOverlayActivity : AppCompatActivity() {
     }
 
     private fun closeBackToSource() {
-        moveTaskToBack(true)
         finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
     }
 
     private fun readClipboardUrl(): String {

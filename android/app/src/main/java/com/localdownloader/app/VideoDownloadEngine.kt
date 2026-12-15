@@ -152,29 +152,38 @@ object VideoDownloadEngine {
                     if (!updatedRetry.errorSummary.isNullOrBlank()) lastError = updatedRetry.errorSummary
                 }
 
-                // YouTube alternate client retries (android_vr requires no JS/PO token)
+                // YouTube alternate client retries (android_vr / ios / tv_embedded,mweb / android)
                 if (downloadedFile == null && isYt) {
-                    onProgress(16, "Trying alternate YouTube client...")
-                    val ytVr = tryYtDlp(
-                        tempDir,
-                        resolvedSpec,
-                        "best[ext=mp4]/bestvideo+bestaudio/best",
-                        onProgress,
-                        extraYouTubeClients = "android_vr"
-                    )
-                    downloadedFile = ytVr.file
-                    if (!ytVr.errorSummary.isNullOrBlank()) lastError = ytVr.errorSummary
-
-                    if (downloadedFile == null) {
-                        val ytTv = tryYtDlp(
+                    val ytFallbackSelector = if (resolvedSpec.isAudio) {
+                        "bestaudio/best"
+                    } else {
+                        "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+                    }
+                    val clientOrder = listOf("android_vr", "ios", "tv_embedded,mweb", "android")
+                    for (client in clientOrder) {
+                        if (downloadedFile != null) break
+                        onProgress(16, "Trying YouTube ($client)...")
+                        val attempt = tryYtDlp(
                             tempDir,
                             resolvedSpec,
-                            "best[ext=mp4]/bestvideo+bestaudio/best",
+                            ytFallbackSelector,
                             onProgress,
-                            extraYouTubeClients = "tv_embedded,mweb"
+                            extraYouTubeClients = client
                         )
-                        downloadedFile = ytTv.file
-                        if (!ytTv.errorSummary.isNullOrBlank()) lastError = ytTv.errorSummary
+                        downloadedFile = attempt.file
+                        if (!attempt.errorSummary.isNullOrBlank()) lastError = attempt.errorSummary
+                    }
+                    // Final ultra-compatible progressive MP4 fallback (no FFmpeg merge needed)
+                    if (downloadedFile == null && !resolvedSpec.isAudio) {
+                        val prog = tryYtDlp(
+                            tempDir,
+                            resolvedSpec,
+                            "best[ext=mp4]/best",
+                            onProgress,
+                            extraYouTubeClients = "android_vr"
+                        )
+                        downloadedFile = prog.file
+                        if (!prog.errorSummary.isNullOrBlank()) lastError = prog.errorSummary
                     }
                 }
 
@@ -266,7 +275,7 @@ object VideoDownloadEngine {
                 addOption("--no-warnings")
                 addOption("--no-check-certificates")
                 addOption("--geo-bypass")
-                addOption("--concurrent-fragments", "10")
+                addOption("--concurrent-fragments", if (isYouTube) "6" else "10")
                 addOption("--http-chunk-size", "10M")
                 addOption("--buffer-size", "64K")
                 addOption("--force-ipv4")
