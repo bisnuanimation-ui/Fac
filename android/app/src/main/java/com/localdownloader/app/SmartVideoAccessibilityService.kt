@@ -41,6 +41,15 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         overlayManager = FloatingButtonOverlayManager(applicationContext)
+        // Evaluate immediately if a connected app is already open
+        try {
+            val currentPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+            if (currentPkg.isNotBlank() && ConnectedAppsPrefs.isPackageEnabled(this, currentPkg)) {
+                activePackage = currentPkg
+                evaluateVideoContext(force = true)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -128,7 +137,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         }
 
         val mediaActive = isAudioPlaying()
-        val hasVideoCue = root != null && containsVideoPlayerCue(root, maxDepth = 4)
+        val hasVideoCue = root != null && containsVideoPlayerCue(root, maxDepth = MAX_SEARCH_DEPTH)
 
         if (hasVideoCue || (mediaActive && !isScrolledDown)) {
             scheduleShow(DEBOUNCE_SHOW_MS)
@@ -147,8 +156,8 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Lightweight best-effort DFS looking for common media/video player cues.
-     * Avoids fragile hardcoded view indices so minor UI updates won't crash or break detection.
+     * Best-effort bounded DFS looking for common media/video player cues across
+     * YouTube, Facebook Reels/Watch, TikTok, and Instagram Reels.
      */
     private fun containsVideoPlayerCue(node: AccessibilityNodeInfo?, maxDepth: Int): Boolean {
         if (node == null || maxDepth < 0) return false
@@ -156,22 +165,32 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         val cls = node.className?.toString()?.lowercase().orEmpty()
         val viewId = node.viewIdResourceName?.lowercase().orEmpty()
         val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+        val text = node.text?.toString()?.lowercase().orEmpty()
 
         val isCueMatch =
             cls.contains("player") ||
                 cls.contains("videoview") ||
                 cls.contains("surfaceview") ||
+                cls.contains("textureview") ||
+                cls.contains("seekbar") ||
                 viewId.contains("player") ||
                 viewId.contains("reel") ||
                 viewId.contains("shorts") ||
                 viewId.contains("seekbar") ||
                 viewId.contains("video_container") ||
+                viewId.contains("watch_player") ||
+                viewId.contains("clips_video") ||
                 desc.contains("pause video") ||
                 desc.contains("play video") ||
                 desc.contains("mute") ||
                 desc.contains("unmute") ||
                 desc.contains("full screen") ||
-                desc.contains("fullscreen")
+                desc.contains("fullscreen") ||
+                desc.contains("enter fullscreen") ||
+                desc.contains("captions") ||
+                desc.contains("audio is") ||
+                text.contains("subscribe") ||
+                text.contains("remix")
 
         if (isCueMatch) return true
 
@@ -216,12 +235,13 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val CONTENT_EVAL_THROTTLE_MS = 650L
-        private const val DEBOUNCE_SHOW_MS = 220L
-        private const val DEBOUNCE_HIDE_MS = 180L
-        private const val SCROLL_HIDE_THRESHOLD_PX = 60
-        private const val SCROLL_SHOW_THRESHOLD_PX = 40
-        private const val SCROLL_ABSOLUTE_HIDE_PX = 350
-        private const val MAX_CHILDREN_PER_NODE = 12
+        private const val CONTENT_EVAL_THROTTLE_MS = 500L
+        private const val DEBOUNCE_SHOW_MS = 180L
+        private const val DEBOUNCE_HIDE_MS = 220L
+        private const val SCROLL_HIDE_THRESHOLD_PX = 120
+        private const val SCROLL_SHOW_THRESHOLD_PX = 60
+        private const val SCROLL_ABSOLUTE_HIDE_PX = 500
+        private const val MAX_SEARCH_DEPTH = 12
+        private const val MAX_CHILDREN_PER_NODE = 20
     }
 }

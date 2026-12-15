@@ -128,25 +128,36 @@ object VideoDownloadEngine {
                         tempDir,
                         resolvedSpec,
                         "best[ext=mp4]/bestvideo+bestaudio/best",
-                        onProgress,
-                        extraYouTubeClients = if (isYt) "android_vr,tv,web" else null
+                        onProgress
                     )
                     downloadedFile = updatedRetry.file
                     if (!updatedRetry.errorSummary.isNullOrBlank()) lastError = updatedRetry.errorSummary
                 }
 
-                // YouTube alternate client retry (handles Android/iOS/TV client blocks without login)
+                // YouTube alternate client retries (android_vr requires no JS/PO token)
                 if (downloadedFile == null && isYt) {
                     onProgress(16, "Trying alternate YouTube client...")
-                    val ytAlt = tryYtDlp(
+                    val ytVr = tryYtDlp(
                         tempDir,
                         resolvedSpec,
                         "best[ext=mp4]/bestvideo+bestaudio/best",
                         onProgress,
-                        extraYouTubeClients = "tv,android,mweb"
+                        extraYouTubeClients = "android_vr"
                     )
-                    downloadedFile = ytAlt.file
-                    if (!ytAlt.errorSummary.isNullOrBlank()) lastError = ytAlt.errorSummary
+                    downloadedFile = ytVr.file
+                    if (!ytVr.errorSummary.isNullOrBlank()) lastError = ytVr.errorSummary
+
+                    if (downloadedFile == null) {
+                        val ytTv = tryYtDlp(
+                            tempDir,
+                            resolvedSpec,
+                            "best[ext=mp4]/bestvideo+bestaudio/best",
+                            onProgress,
+                            extraYouTubeClients = "tv_embedded,mweb"
+                        )
+                        downloadedFile = ytTv.file
+                        if (!ytTv.errorSummary.isNullOrBlank()) lastError = ytTv.errorSummary
+                    }
                 }
 
                 // Facebook mobile & embed plugin fallbacks
@@ -243,11 +254,12 @@ object VideoDownloadEngine {
                 addOption("--retries", "2")
                 addOption("--fragment-retries", "2")
 
-                // Let yt-dlp use its native client headers for YouTube, TikTok, and Instagram
-                // (forcing a Desktop Chrome UA breaks signatures and causes HTTP 403 / bot checks)
+                // Let yt-dlp use its native default client headers for YouTube, TikTok, and Instagram.
+                // Only pass explicit youtube:player_client when running fallback retries.
                 if (isYouTube) {
-                    val clients = extraYouTubeClients ?: "android,ios,mweb,web"
-                    addOption("--extractor-args", "youtube:player_client=$clients")
+                    if (!extraYouTubeClients.isNullOrBlank()) {
+                        addOption("--extractor-args", "youtube:player_client=$extraYouTubeClients")
+                    }
                 } else if (!isTikTok && !isInstagram) {
                     addOption("--user-agent", userAgent ?: VideoFormatFetcher.DESKTOP_UA)
                     referer?.let { addOption("--add-header", "Referer:$it") }
