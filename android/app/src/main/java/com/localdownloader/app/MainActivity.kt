@@ -51,6 +51,8 @@ class MainActivity : AppCompatActivity() {
     private var activeBottomSheet: BottomSheetDialog? = null
     private var currentTab: SectionTab = SectionTab.DOWNLOADER
     private var pendingUpdateInfo: UpdateInfo? = null
+    private var refreshConnectedAppsPermissions: (() -> Unit)? = null
+    private var testOverlayManager: FloatingButtonOverlayManager? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -135,6 +137,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         renderInlineHistory()
+        refreshConnectedAppsPermissions?.invoke()
     }
 
     override fun onPause() {
@@ -170,6 +173,30 @@ class MainActivity : AppCompatActivity() {
     private fun canDrawOverlays(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             Settings.canDrawOverlays(this)
+        } else {
+            true
+        }
+    }
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        return try {
+            val expected = "$packageName/${SmartVideoAccessibilityService::class.java.name}"
+            val expectedShort = "$packageName/.${SmartVideoAccessibilityService::class.java.simpleName}"
+            val enabled = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty()
+            enabled.contains(expected, ignoreCase = true) ||
+                enabled.contains(expectedShort, ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.isIgnoringBatteryOptimizations(packageName) == true
         } else {
             true
         }
@@ -320,6 +347,115 @@ class MainActivity : AppCompatActivity() {
             root.addView(sw)
         }
 
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                1
+            ).apply {
+                topMargin = (14 * density).toInt()
+                bottomMargin = (10 * density).toInt()
+            }
+            setBackgroundColor(dividerColor)
+        })
+
+        val permHeader = TextView(this).apply {
+            text = "Required Permissions"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(inkPrimary)
+            setPadding(0, 0, 0, (6 * density).toInt())
+        }
+        root.addView(permHeader)
+
+        fun buildPermissionRow(
+            label: String,
+            onClick: () -> Unit
+        ): Pair<LinearLayout, TextView> {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, (6 * density).toInt(), 0, (6 * density).toInt())
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            }
+            val labelView = TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTextColor(inkPrimary)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val statusView = TextView(this).apply {
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+            }
+            row.addView(labelView)
+            row.addView(statusView)
+            return row to statusView
+        }
+
+        val (overlayRow, overlayStatus) = buildPermissionRow("Display over other apps (Floating button)") {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                overlayPermissionLauncher.launch(intent)
+            }
+        }
+        val (accRow, accStatus) = buildPermissionRow("Accessibility service (Detect video)") {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                Toast.makeText(
+                    this@MainActivity,
+                    "Enable 'local downloader' in Accessibility settings.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (_: Exception) {
+                Toast.makeText(this@MainActivity, "Could not open Accessibility settings.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val (batteryRow, batteryStatus) = buildPermissionRow("Battery unrestricted (Keep running)") {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    } catch (_: Exception) {
+                        Toast.makeText(this@MainActivity, "Open Battery settings manually.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
+        root.addView(overlayRow)
+        root.addView(accRow)
+        root.addView(batteryRow)
+
+        val updateStatuses = {
+            val okColor = android.graphics.Color.parseColor("#16A34A")
+            val offColor = ContextCompat.getColor(this, R.color.error_red)
+
+            val overlayOk = canDrawOverlays()
+            overlayStatus.text = if (overlayOk) "ON" else "Tap to allow"
+            overlayStatus.setTextColor(if (overlayOk) okColor else offColor)
+
+            val accOk = isAccessibilityServiceEnabled()
+            accStatus.text = if (accOk) "ON" else "Tap to enable"
+            accStatus.setTextColor(if (accOk) okColor else offColor)
+
+            val batOk = isIgnoringBatteryOptimizations()
+            batteryStatus.text = if (batOk) "ON" else "Tap to allow"
+            batteryStatus.setTextColor(if (batOk) okColor else offColor)
+        }
+        updateStatuses()
+        refreshConnectedAppsPermissions = updateStatuses
+
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -330,12 +466,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val btnOverlay = MaterialButton(
+        val btnTest = MaterialButton(
             this,
             null,
             com.google.android.material.R.attr.materialButtonOutlinedStyle
         ).apply {
-            text = "Overlay perm"
+            text = "Test button"
             isAllCaps = false
             textSize = 12f
             setTextColor(inkPrimary)
@@ -344,13 +480,37 @@ class MainActivity : AppCompatActivity() {
                 marginEnd = (6 * density).toInt()
             }
             setOnClickListener {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    overlayPermissionLauncher.launch(intent)
+                if (!canDrawOverlays()) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Allow 'Display over other apps' first.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        overlayPermissionLauncher.launch(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    }
+                    return@setOnClickListener
                 }
+                testOverlayManager?.destroy()
+                val mgr = FloatingButtonOverlayManager(applicationContext)
+                testOverlayManager = mgr
+                mgr.show(packageName)
+                Toast.makeText(
+                    this@MainActivity,
+                    "Floating button preview shown for 5 seconds.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                window.decorView.postDelayed({
+                    mgr.destroy()
+                    if (testOverlayManager === mgr) {
+                        testOverlayManager = null
+                    }
+                }, 5000L)
             }
         }
 
@@ -378,11 +538,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        btnRow.addView(btnOverlay)
+        btnRow.addView(btnTest)
         btnRow.addView(btnAccessibility)
         root.addView(btnRow)
 
         val scroll = ScrollView(this).apply { addView(root) }
+        dialog.setOnDismissListener {
+            refreshConnectedAppsPermissions = null
+        }
         dialog.setContentView(scroll)
         dialog.show()
     }

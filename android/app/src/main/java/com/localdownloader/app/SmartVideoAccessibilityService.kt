@@ -141,11 +141,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         if (!force && isScrolledDown) return
         lastEvaluateAtMs = System.currentTimeMillis()
 
-        val root = try {
-            rootInActiveWindow
-        } catch (_: Exception) {
-            null
-        }
+        val root = findActiveAppRoot()
 
         if (root == null && force && ConnectedAppsPrefs.isPackageEnabled(this, activePackage)) {
             // HiOS/XOS/MIUI often return null rootInActiveWindow for ~300ms during activity transition
@@ -153,22 +149,28 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             return
         }
 
+        val likeRect = if (activePackage == YOUTUBE_PKG && root != null) {
+            findYouTubeLikeButtonBounds(root, maxDepth = MAX_SEARCH_DEPTH, budget = intArrayOf(MAX_NODES_VISITED))
+        } else {
+            null
+        }
+
+        // If YouTube's Like button is visibly on screen, user is at the player/action bar
+        if (likeRect != null) {
+            isScrolledDown = false
+        }
+
         val mediaActive = isAudioPlaying()
-        val hasVideoCue = root != null && containsVideoPlayerCue(root, maxDepth = MAX_SEARCH_DEPTH)
+        val hasVideoCue = likeRect != null ||
+            (root != null && containsVideoPlayerCue(root, maxDepth = MAX_SEARCH_DEPTH, budget = intArrayOf(MAX_NODES_VISITED)))
 
         if (hasVideoCue || (mediaActive && !isScrolledDown)) {
-            if (activePackage == YOUTUBE_PKG && root != null) {
-                val likeRect = findYouTubeLikeButtonBounds(root, maxDepth = MAX_SEARCH_DEPTH)
-                if (likeRect != null) {
-                    val density = resources.displayMetrics.density
-                    val btnSizePx = (36 * density).toInt()
-                    val gapPx = (8 * density).toInt()
-                    pendingAnchorX = likeRect.centerX() - (btnSizePx / 2)
-                    pendingAnchorY = likeRect.top - btnSizePx - gapPx
-                } else {
-                    pendingAnchorX = null
-                    pendingAnchorY = null
-                }
+            if (likeRect != null) {
+                val density = resources.displayMetrics.density
+                val btnSizePx = (36 * density).toInt()
+                val gapPx = (8 * density).toInt()
+                pendingAnchorX = likeRect.centerX() - (btnSizePx / 2)
+                pendingAnchorY = likeRect.top - btnSizePx - gapPx
             } else {
                 pendingAnchorX = null
                 pendingAnchorY = null
@@ -181,15 +183,36 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun findActiveAppRoot(): AccessibilityNodeInfo? {
+        try {
+            val active = rootInActiveWindow
+            if (active != null) return active
+        } catch (_: Exception) {
+        }
+        return try {
+            val list = windows ?: return null
+            for (win in list) {
+                val root = win.root ?: continue
+                val pkg = root.packageName?.toString().orEmpty()
+                if (pkg == activePackage) return root
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /**
      * Best-effort lookup for YouTube's Like button bounds so we can float the 36dp
      * download button directly above it. Falls back to null safely if layout changes.
      */
     private fun findYouTubeLikeButtonBounds(
         node: AccessibilityNodeInfo?,
-        maxDepth: Int
+        maxDepth: Int,
+        budget: IntArray
     ): android.graphics.Rect? {
-        if (node == null || maxDepth < 0) return null
+        if (node == null || maxDepth < 0 || budget[0] <= 0) return null
+        budget[0]--
 
         val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
         val text = node.text?.toString()?.lowercase().orEmpty()
@@ -210,12 +233,13 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
         val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
         for (i in 0 until count) {
+            if (budget[0] <= 0) break
             val child = try {
                 node.getChild(i)
             } catch (_: Exception) {
                 null
             } ?: continue
-            val match = findYouTubeLikeButtonBounds(child, maxDepth - 1)
+            val match = findYouTubeLikeButtonBounds(child, maxDepth - 1, budget)
             if (match != null) return match
         }
         return null
@@ -234,8 +258,13 @@ class SmartVideoAccessibilityService : AccessibilityService() {
      * Best-effort bounded DFS looking for common media/video player cues across
      * YouTube, Facebook Reels/Watch, TikTok, and Instagram Reels.
      */
-    private fun containsVideoPlayerCue(node: AccessibilityNodeInfo?, maxDepth: Int): Boolean {
-        if (node == null || maxDepth < 0) return false
+    private fun containsVideoPlayerCue(
+        node: AccessibilityNodeInfo?,
+        maxDepth: Int,
+        budget: IntArray
+    ): Boolean {
+        if (node == null || maxDepth < 0 || budget[0] <= 0) return false
+        budget[0]--
 
         val cls = node.className?.toString()?.lowercase().orEmpty()
         val viewId = node.viewIdResourceName?.lowercase().orEmpty()
@@ -248,6 +277,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
                 cls.contains("surfaceview") ||
                 cls.contains("textureview") ||
                 cls.contains("seekbar") ||
+                cls.contains("exoplayer") ||
                 viewId.contains("player") ||
                 viewId.contains("reel") ||
                 viewId.contains("shorts") ||
@@ -255,6 +285,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
                 viewId.contains("video_container") ||
                 viewId.contains("watch_player") ||
                 viewId.contains("clips_video") ||
+                viewId.contains("video_view") ||
                 desc.contains("pause video") ||
                 desc.contains("play video") ||
                 desc.contains("mute") ||
@@ -271,12 +302,13 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
         val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
         for (i in 0 until count) {
+            if (budget[0] <= 0) break
             val child = try {
                 node.getChild(i)
             } catch (_: Exception) {
                 null
             } ?: continue
-            val found = containsVideoPlayerCue(child, maxDepth - 1)
+            val found = containsVideoPlayerCue(child, maxDepth - 1, budget)
             if (found) return true
         }
         return false
@@ -319,5 +351,6 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         private const val SCROLL_ABSOLUTE_HIDE_PX = 500
         private const val MAX_SEARCH_DEPTH = 16
         private const val MAX_CHILDREN_PER_NODE = 24
+        private const val MAX_NODES_VISITED = 400
     }
 }

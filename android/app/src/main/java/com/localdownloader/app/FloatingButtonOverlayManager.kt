@@ -78,34 +78,52 @@ class FloatingButtonOverlayManager(private val context: Context) {
                     handleButtonTap()
                 }
 
-                val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 &&
-                    context is android.accessibilityservice.AccessibilityService
-                ) {
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                val preferredTypes = buildList {
+                    if (isAccessibilityOverlay) {
+                        add(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+                    }
+                    if (canDrawOverlays()) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            add(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            add(WindowManager.LayoutParams.TYPE_PHONE)
+                        }
+                    }
+                }
+
+                var addedParams: WindowManager.LayoutParams? = null
+                for (overlayType in preferredTypes) {
+                    val params = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        overlayType,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = targetGravity
+                        x = targetX
+                        y = targetY
+                    }
+                    try {
+                        windowManager?.addView(view, params)
+                        addedParams = params
+                        break
+                    } catch (_: Exception) {
+                        // Try next fallback overlay type
+                    }
+                }
+
+                if (addedParams != null) {
+                    overlayView = view
+                    layoutParams = addedParams
+                    isShowing = true
                 } else {
-                    @Suppress("DEPRECATION")
-                    WindowManager.LayoutParams.TYPE_PHONE
+                    overlayView = null
+                    layoutParams = null
+                    isShowing = false
                 }
-
-                val params = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    overlayType,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.TRANSLUCENT
-                ).apply {
-                    gravity = targetGravity
-                    x = targetX
-                    y = targetY
-                }
-
-                windowManager?.addView(view, params)
-                overlayView = view
-                layoutParams = params
-                isShowing = true
             } catch (_: Exception) {
                 overlayView = null
                 layoutParams = null
