@@ -72,12 +72,27 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Strictly YouTube only — hide immediately for every other app
+        // Strictly YouTube only — ignore transient GMS/WebView/ad helper windows,
+        // and only hide when the actual active foreground window has left YouTube.
         if (pkg != YOUTUBE_PKG) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isCapturingLink) {
-                inYouTube = false
-                isScrolledDown = false
-                hideImmediately()
+                val isHelperWindow =
+                    pkg.contains("gms", ignoreCase = true) ||
+                        pkg.contains("webview", ignoreCase = true) ||
+                        pkg.contains("adservices", ignoreCase = true) ||
+                        pkg.contains("vending", ignoreCase = true)
+                if (isHelperWindow) return
+
+                val realActivePkg = try {
+                    rootInActiveWindow?.packageName?.toString()
+                } catch (_: Exception) {
+                    null
+                }
+                if (realActivePkg != null && realActivePkg != YOUTUBE_PKG) {
+                    inYouTube = false
+                    isScrolledDown = false
+                    hideImmediately()
+                }
             }
             return
         }
@@ -123,8 +138,20 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
         when {
             deltaY > SCROLL_HIDE_THRESHOLD_PX -> {
-                isScrolledDown = true
-                hideImmediately()
+                // Verify the Subscribe/Like row actually scrolled off screen before hiding
+                // so auto-scrolling comment previews or ads inside YouTube never cause blinking!
+                val root = findYouTubeRoot() ?: return
+                val density = resources.displayMetrics.density
+                val anchor = findActionBarAnchor(
+                    root,
+                    (32 * density).toInt(),
+                    (4 * density).toInt(),
+                    resources.displayMetrics.widthPixels
+                )
+                if (anchor == null) {
+                    isScrolledDown = true
+                    hideImmediately()
+                }
             }
             deltaY < -SCROLL_SHOW_THRESHOLD_PX -> {
                 isScrolledDown = false
@@ -490,7 +517,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         private const val EVAL_THROTTLE_MS = 700L
         private const val AUTO_HIDE_MS = 20_000L
         private const val ANCHOR_DEADZONE_PX = 40
-        private const val SCROLL_HIDE_THRESHOLD_PX = 120
+        private const val SCROLL_HIDE_THRESHOLD_PX = 240
         private const val SCROLL_SHOW_THRESHOLD_PX = 60
         private const val MAX_SEARCH_DEPTH = 26
         private const val MAX_CHILDREN_PER_NODE = 40
