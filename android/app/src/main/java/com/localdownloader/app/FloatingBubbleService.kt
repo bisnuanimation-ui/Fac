@@ -3,6 +3,7 @@ package com.localdownloader.app
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
@@ -40,7 +41,15 @@ class FloatingBubbleService : Service() {
             .setContentText("Tap the floating icon to fetch & download a link.")
             .setOngoing(true)
             .build()
-        startForeground(OVERLAY_NOTIF_ID, notif)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                OVERLAY_NOTIF_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(OVERLAY_NOTIF_ID, notif)
+        }
 
         windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
         bubbleView = LayoutInflater.from(this).inflate(R.layout.layout_floating_bubble, null)

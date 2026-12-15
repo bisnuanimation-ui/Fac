@@ -105,7 +105,7 @@ object AppUpdateManager {
             putExtra(AppUpdateService.EXTRA_VERSION_LABEL, info.versionLabel)
         }
         try {
-            context.startService(downloadIntent)
+            androidx.core.content.ContextCompat.startForegroundService(context, downloadIntent)
         } catch (_: Exception) {
             // Fallback for background restrictions
         }
@@ -144,12 +144,21 @@ object AppUpdateManager {
             putExtra(AppUpdateService.EXTRA_VERSION_LABEL, versionLabel)
         }
 
-        val downloadPendingIntent = PendingIntent.getService(
-            context,
-            versionCode.toInt(),
-            downloadIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val downloadPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                context,
+                versionCode.toInt(),
+                downloadIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            PendingIntent.getService(
+                context,
+                versionCode.toInt(),
+                downloadIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
 
         val logo = try {
             BitmapFactory.decodeResource(context.resources, R.drawable.app_logo)

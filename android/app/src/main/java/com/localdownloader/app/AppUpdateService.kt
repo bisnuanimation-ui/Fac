@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
@@ -73,7 +74,15 @@ class AppUpdateService : Service() {
             .setSilent(true)
             .build()
 
-        startForeground(PROGRESS_NOTIF_ID, startNotif)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                PROGRESS_NOTIF_ID,
+                startNotif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(PROGRESS_NOTIF_ID, startNotif)
+        }
 
         serviceScope.launch {
             try {
@@ -94,7 +103,7 @@ class AppUpdateService : Service() {
 
                     body.byteStream().use { input ->
                         FileOutputStream(apkFile).use { output ->
-                            val buffer = ByteArray(16 * 1024)
+                            val buffer = ByteArray(64 * 1024)
                             var read: Int
                             var downloaded = 0L
                             var lastPct = -1
