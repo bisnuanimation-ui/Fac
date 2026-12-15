@@ -5,7 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
-import com.localdownloader.app.R
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 
@@ -15,26 +14,55 @@ class LocalDownloaderApp : Application() {
         const val DOWNLOAD_CHANNEL_ID = "local_downloader_channel"
 
         @Volatile
-        private var initialized = false
+        private var ytdlInitialized = false
+
+        @Volatile
+        private var ffmpegInitialized = false
+
+        @Volatile
+        var lastInitError: String? = null
+            private set
 
         @Synchronized
         fun ensureEngineReady(context: Context): Boolean {
-            if (initialized) return true
-            return try {
-                YoutubeDL.getInstance().init(context.applicationContext)
-                FFmpeg.getInstance().init(context.applicationContext)
-                initialized = true
-                true
-            } catch (_: Exception) {
-                false
+            val appCtx = context.applicationContext
+
+            if (!ytdlInitialized) {
+                try {
+                    YoutubeDL.getInstance().init(appCtx)
+                    ytdlInitialized = true
+                    lastInitError = null
+                } catch (t: Throwable) {
+                    val msg = t.localizedMessage?.lineSequence()?.firstOrNull()?.take(160)
+                        ?: t.javaClass.simpleName
+                    lastInitError = msg
+                    return false
+                }
             }
+
+            // Initialize FFmpeg separately so a failure here does NOT block progressive MP4 downloads
+            if (!ffmpegInitialized) {
+                try {
+                    FFmpeg.getInstance().init(appCtx)
+                    ffmpegInitialized = true
+                } catch (_: Throwable) {
+                    // Continue with yt-dlp even if FFmpeg fails to initialize on this device
+                }
+            }
+
+            return ytdlInitialized
         }
+
+        fun isFfmpegReady(): Boolean = ffmpegInitialized
     }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        ensureEngineReady(this)
+        // Warm up engine off the main thread so app startup is instant and never ANRs
+        Thread {
+            ensureEngineReady(applicationContext)
+        }.start()
     }
 
     private fun createNotificationChannel() {

@@ -101,7 +101,9 @@ object VideoDownloadEngine {
                     if (!fbRetry.errorSummary.isNullOrBlank()) lastError = fbRetry.errorSummary
                 }
             } else {
-                lastError = "Download engine could not initialize."
+                lastError = LocalDownloaderApp.lastInitError?.takeIf { it.isNotBlank() }
+                    ?.let { "Engine init failed: $it" }
+                    ?: "Download engine could not initialize."
             }
 
             // 2. Fallback: native OkHttp direct extractor on device IP
