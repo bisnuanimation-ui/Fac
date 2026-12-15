@@ -15,8 +15,9 @@ import android.view.WindowManager
 import android.widget.Toast
 
 /**
- * Manages the small, stationary floating download button via WindowManager (SYSTEM_ALERT_WINDOW).
- * Kept intentionally fixed at a clean side position instead of injecting into third-party app views.
+ * Manages the compact 36dp floating download button via WindowManager (SYSTEM_ALERT_WINDOW).
+ * On YouTube, can anchor right above the Like button when its bounds are available;
+ * otherwise falls back gracefully to a clean stationary side position.
  */
 class FloatingButtonOverlayManager(private val context: Context) {
 
@@ -24,14 +25,47 @@ class FloatingButtonOverlayManager(private val context: Context) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
 
     private var overlayView: View? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
     private var isShowing = false
     private var currentSourcePackage: String? = null
 
-    fun show(sourcePackage: String) {
+    fun show(sourcePackage: String, anchorX: Int? = null, anchorY: Int? = null) {
         currentSourcePackage = sourcePackage
         mainHandler.post {
             if (!canDrawOverlays()) return@post
-            if (isShowing) {
+
+            val density = context.resources.displayMetrics.density
+            val screenW = context.resources.displayMetrics.widthPixels
+            val screenH = context.resources.displayMetrics.heightPixels
+            val btnSizePx = (36 * density).toInt()
+
+            val targetGravity: Int
+            val targetX: Int
+            val targetY: Int
+
+            if (anchorX != null && anchorY != null) {
+                targetGravity = Gravity.TOP or Gravity.START
+                targetX = anchorX.coerceIn(8, (screenW - btnSizePx - 8).coerceAtLeast(8))
+                targetY = anchorY.coerceIn(80, (screenH - btnSizePx - 80).coerceAtLeast(80))
+            } else {
+                targetGravity = Gravity.END or Gravity.CENTER_VERTICAL
+                targetX = (12 * density).toInt()
+                targetY = (40 * density).toInt()
+            }
+
+            if (isShowing && overlayView != null && layoutParams != null) {
+                val params = layoutParams!!
+                val moved = params.gravity != targetGravity || params.x != targetX || params.y != targetY
+                if (moved) {
+                    params.gravity = targetGravity
+                    params.x = targetX
+                    params.y = targetY
+                    try {
+                        windowManager?.updateViewLayout(overlayView, params)
+                    } catch (_: Exception) {
+                        // Ignore layout race
+                    }
+                }
                 overlayView?.visibility = View.VISIBLE
                 return@post
             }
@@ -49,7 +83,6 @@ class FloatingButtonOverlayManager(private val context: Context) {
                     WindowManager.LayoutParams.TYPE_PHONE
                 }
 
-                val density = context.resources.displayMetrics.density
                 val params = WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
@@ -58,16 +91,18 @@ class FloatingButtonOverlayManager(private val context: Context) {
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT
                 ).apply {
-                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                    x = (12 * density).toInt()
-                    y = (40 * density).toInt()
+                    gravity = targetGravity
+                    x = targetX
+                    y = targetY
                 }
 
                 windowManager?.addView(view, params)
                 overlayView = view
+                layoutParams = params
                 isShowing = true
             } catch (_: Exception) {
                 overlayView = null
+                layoutParams = null
                 isShowing = false
             }
         }
@@ -88,6 +123,7 @@ class FloatingButtonOverlayManager(private val context: Context) {
                 // Already detached
             }
             overlayView = null
+            layoutParams = null
             isShowing = false
         }
     }
@@ -103,7 +139,6 @@ class FloatingButtonOverlayManager(private val context: Context) {
     private fun handleButtonTap() {
         val clipboardUrl = readClipboardUrl()
         if (VideoFormatFetcher.isValidWebUrl(clipboardUrl)) {
-            // Directly open the transparent ShareOverlayActivity over the video app
             val intent = Intent(context, ShareOverlayActivity::class.java).apply {
                 action = Intent.ACTION_SEND
                 type = "text/plain"
@@ -118,7 +153,6 @@ class FloatingButtonOverlayManager(private val context: Context) {
             }
         }
 
-        // Graceful fallback: prompt user to tap Share -> local downloader or copy link
         val sourceName = currentSourcePackage?.let { pkg ->
             ConnectedAppsPrefs.SUPPORTED_APPS.firstOrNull { it.packageName == pkg }?.displayName
         } ?: "the app"

@@ -26,6 +26,8 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     private var activePackage: String = ""
     private var isScrolledDown: Boolean = false
     private var lastEvaluateAtMs: Long = 0L
+    private var pendingAnchorX: Int? = null
+    private var pendingAnchorY: Int? = null
 
     private val hideRunnable = Runnable { overlayManager?.hide() }
     private val showRunnable = Runnable {
@@ -34,7 +36,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             ConnectedAppsPrefs.isPackageEnabled(this, activePackage) &&
             !isScrolledDown
         ) {
-            overlayManager?.show(activePackage)
+            overlayManager?.show(activePackage, pendingAnchorX, pendingAnchorY)
         }
     }
 
@@ -140,10 +142,68 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         val hasVideoCue = root != null && containsVideoPlayerCue(root, maxDepth = MAX_SEARCH_DEPTH)
 
         if (hasVideoCue || (mediaActive && !isScrolledDown)) {
+            if (activePackage == YOUTUBE_PKG && root != null) {
+                val likeRect = findYouTubeLikeButtonBounds(root, maxDepth = MAX_SEARCH_DEPTH)
+                if (likeRect != null) {
+                    val density = resources.displayMetrics.density
+                    val btnSizePx = (36 * density).toInt()
+                    val gapPx = (8 * density).toInt()
+                    pendingAnchorX = likeRect.centerX() - (btnSizePx / 2)
+                    pendingAnchorY = likeRect.top - btnSizePx - gapPx
+                } else {
+                    pendingAnchorX = null
+                    pendingAnchorY = null
+                }
+            } else {
+                pendingAnchorX = null
+                pendingAnchorY = null
+            }
             scheduleShow(DEBOUNCE_SHOW_MS)
         } else {
+            pendingAnchorX = null
+            pendingAnchorY = null
             scheduleHide(DEBOUNCE_HIDE_MS)
         }
+    }
+
+    /**
+     * Best-effort lookup for YouTube's Like button bounds so we can float the 36dp
+     * download button directly above it. Falls back to null safely if layout changes.
+     */
+    private fun findYouTubeLikeButtonBounds(
+        node: AccessibilityNodeInfo?,
+        maxDepth: Int
+    ): android.graphics.Rect? {
+        if (node == null || maxDepth < 0) return null
+
+        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+        val text = node.text?.toString()?.lowercase().orEmpty()
+        val isLikeNode =
+            desc.contains("like this video") ||
+                desc == "like" ||
+                desc.startsWith("like ") ||
+                text == "like"
+
+        if (isLikeNode) {
+            val rect = android.graphics.Rect()
+            node.getBoundsInScreen(rect)
+            val screenH = resources.displayMetrics.heightPixels
+            if (rect.width() > 0 && rect.height() > 0 && rect.top in 120..(screenH - 60)) {
+                return rect
+            }
+        }
+
+        val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
+        for (i in 0 until count) {
+            val child = try {
+                node.getChild(i)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val match = findYouTubeLikeButtonBounds(child, maxDepth - 1)
+            if (match != null) return match
+        }
+        return null
     }
 
     private fun isAudioPlaying(): Boolean {
@@ -235,6 +295,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val YOUTUBE_PKG = "com.google.android.youtube"
         private const val CONTENT_EVAL_THROTTLE_MS = 500L
         private const val DEBOUNCE_SHOW_MS = 180L
         private const val DEBOUNCE_HIDE_MS = 220L
