@@ -63,7 +63,7 @@
             android:name=".ShareOverlayActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:launchMode="singleInstance"
+            android:launchMode="singleTop"
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@style/Theme.LocalDownloader.Translucent">

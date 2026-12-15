@@ -283,7 +283,9 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             if (readFromClipboard) {
                 putExtra(ShareOverlayActivity.EXTRA_READ_CLIPBOARD, true)
             }
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION
         }
         try {
             startActivity(intent)

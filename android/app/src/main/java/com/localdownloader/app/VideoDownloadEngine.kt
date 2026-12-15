@@ -152,7 +152,7 @@ object VideoDownloadEngine {
                     if (!updatedRetry.errorSummary.isNullOrBlank()) lastError = updatedRetry.errorSummary
                 }
 
-                // YouTube alternate client retries (android_vr / ios / tv_embedded,mweb / android)
+                // YouTube alternate client retries (dual-stack + IPv6 fallback for carrier-NAT IPv4 bot blocks)
                 if (downloadedFile == null && isYt) {
                     val ytFallbackSelector = if (resolvedSpec.isAudio) {
                         "bestaudio/best"
@@ -160,14 +160,15 @@ object VideoDownloadEngine {
                         "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
                     }
                     val clientOrder = listOf(
-                        "android_vr",
-                        "tv",
-                        "tv_embedded,mweb",
-                        "ios",
-                        "web_embedded",
-                        "android"
+                        "android_vr" to null,
+                        "tv" to null,
+                        "tv_embedded,mweb" to null,
+                        "ios" to null,
+                        "android_vr" to "ipv6",
+                        "web_embedded" to null,
+                        "android" to null
                     )
-                    for (client in clientOrder) {
+                    for ((client, ipMode) in clientOrder) {
                         if (downloadedFile != null) break
                         onProgress(16, "Trying YouTube ($client)...")
                         val attempt = tryYtDlp(
@@ -175,7 +176,8 @@ object VideoDownloadEngine {
                             resolvedSpec,
                             ytFallbackSelector,
                             onProgress,
-                            extraYouTubeClients = client
+                            extraYouTubeClients = client,
+                            forceIpMode = ipMode
                         )
                         downloadedFile = attempt.file
                         if (!attempt.errorSummary.isNullOrBlank()) lastError = attempt.errorSummary
@@ -261,7 +263,8 @@ object VideoDownloadEngine {
         onProgress: (Int, String) -> Unit,
         userAgent: String? = null,
         extraYouTubeClients: String? = null,
-        useAria2c: Boolean = false
+        useAria2c: Boolean = false,
+        forceIpMode: String? = null
     ): AttemptResult {
         return try {
             val lowerUrl = spec.url.lowercase()
@@ -285,7 +288,11 @@ object VideoDownloadEngine {
                 addOption("--concurrent-fragments", if (isYouTube) "6" else "10")
                 addOption("--http-chunk-size", "10M")
                 addOption("--buffer-size", "64K")
-                addOption("--force-ipv4")
+                when (forceIpMode) {
+                    "ipv4" -> addOption("--force-ipv4")
+                    "ipv6" -> addOption("--force-ipv6")
+                    else -> if (!isYouTube) addOption("--force-ipv4")
+                }
                 addOption("--socket-timeout", "12")
                 addOption("--retries", "2")
                 addOption("--fragment-retries", "2")
@@ -463,7 +470,7 @@ object VideoDownloadEngine {
         val lower = msg.lowercase()
         return when {
             lower.contains("not a bot") ->
-                "YouTube temporarily blocked this IP (bot check). Switch Wi-Fi/data or try again shortly."
+                "YouTube blocked this IP. Switch Wi-Fi/data or turn on WARP (1.1.1.1)."
             lower.contains("private") -> "This video is private or restricted."
             lower.contains("login") || lower.contains("sign in") ->
                 "This link requires login to access."
