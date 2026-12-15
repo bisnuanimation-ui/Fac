@@ -81,20 +81,38 @@ object VideoDownloadEngine {
             var downloadedFile: File? = null
             var lastError: String? = null
 
-            // 1. Primary: embedded yt-dlp engine on device IP (tuned for faster throughput)
+            // 1. Primary: embedded yt-dlp engine on device IP (turbo aria2c when available)
             if (LocalDownloaderApp.ensureEngineReady(context)) {
-                val first = tryYtDlp(tempDir, resolvedSpec, resolvedSpec.formatSelector, onProgress)
+                val first = tryYtDlp(
+                    tempDir,
+                    resolvedSpec,
+                    resolvedSpec.formatSelector,
+                    onProgress,
+                    useAria2c = LocalDownloaderApp.isAria2cReady()
+                )
                 downloadedFile = first.file
                 lastError = first.errorSummary
 
-                // Single smart fallback preferring progressive MP4 to avoid slow FFmpeg merging
+                // Single smart fallback preferring progressive MP4 with native yt-dlp (no aria2c)
                 if (downloadedFile == null && !resolvedSpec.isAudio) {
                     onProgress(12, "Trying faster MP4 format...")
                     val second = tryYtDlp(
                         tempDir,
                         resolvedSpec,
                         "best[ext=mp4]/bestvideo+bestaudio/best",
-                        onProgress
+                        onProgress,
+                        useAria2c = false
+                    )
+                    downloadedFile = second.file
+                    if (!second.errorSummary.isNullOrBlank()) lastError = second.errorSummary
+                } else if (downloadedFile == null && resolvedSpec.isAudio && LocalDownloaderApp.isAria2cReady()) {
+                    onProgress(12, "Retrying audio download...")
+                    val second = tryYtDlp(
+                        tempDir,
+                        resolvedSpec,
+                        resolvedSpec.formatSelector,
+                        onProgress,
+                        useAria2c = false
                     )
                     downloadedFile = second.file
                     if (!second.errorSummary.isNullOrBlank()) lastError = second.errorSummary
@@ -226,7 +244,8 @@ object VideoDownloadEngine {
         selector: String,
         onProgress: (Int, String) -> Unit,
         userAgent: String? = null,
-        extraYouTubeClients: String? = null
+        extraYouTubeClients: String? = null,
+        useAria2c: Boolean = false
     ): AttemptResult {
         return try {
             val lowerUrl = spec.url.lowercase()
@@ -247,12 +266,21 @@ object VideoDownloadEngine {
                 addOption("--no-warnings")
                 addOption("--no-check-certificates")
                 addOption("--geo-bypass")
-                addOption("--concurrent-fragments", "6")
+                addOption("--concurrent-fragments", "10")
                 addOption("--http-chunk-size", "10M")
-                addOption("--buffer-size", "16K")
-                addOption("--socket-timeout", "15")
+                addOption("--buffer-size", "64K")
+                addOption("--force-ipv4")
+                addOption("--socket-timeout", "12")
                 addOption("--retries", "2")
                 addOption("--fragment-retries", "2")
+
+                if (useAria2c && !isTikTok && !isInstagram) {
+                    addOption("--downloader", "libaria2c.so")
+                    addOption(
+                        "--downloader-args",
+                        "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --max-connection-per-server=16"
+                    )
+                }
 
                 // Let yt-dlp use its native default client headers for YouTube, TikTok, and Instagram.
                 // Only pass explicit youtube:player_client when running fallback retries.
@@ -300,36 +328,6 @@ object VideoDownloadEngine {
         val candidateUrls = mutableListOf<String>()
         var pageTitle = "local_downloader_${System.currentTimeMillis()}"
 
-        val htmlSources = mutableListOf<String>()
-        fetchPageHtml(url, VideoFormatFetcher.DESKTOP_UA)?.let { htmlSources.add(it) }
-        fetchPageHtml(url, MOBILE_UA)?.let { htmlSources.add(it) }
-
-        if (url.contains("facebook.com", ignoreCase = true) || url.contains("fb.watch", ignoreCase = true)) {
-            val mobileUrl = url
-                .replace("://www.facebook.com", "://m.facebook.com")
-                .replace("://web.facebook.com", "://m.facebook.com")
-            if (mobileUrl != url) {
-                fetchPageHtml(mobileUrl, MOBILE_UA)?.let { htmlSources.add(it) }
-            }
-            val encoded = try { java.net.URLEncoder.encode(url, "UTF-8") } catch (_: Exception) { "" }
-            if (encoded.isNotBlank()) {
-                fetchPageHtml(
-                    "https://www.facebook.com/plugins/video.php?href=$encoded&show_text=false",
-                    VideoFormatFetcher.DESKTOP_UA
-                )?.let { htmlSources.add(it) }
-            }
-        }
-
-        if (htmlSources.isEmpty()) {
-            return AttemptResult(null, "Could not open page.")
-        }
-
-        if (url.substringBefore('?').endsWith(".mp4", ignoreCase = true) ||
-            url.substringBefore('?').endsWith(".webm", ignoreCase = true)
-        ) {
-            candidateUrls.add(url)
-        }
-
         val patterns = listOf(
             Regex("""\\?"browser_native_hd_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
             Regex("""\\?"playable_url_quality_hd\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
@@ -349,9 +347,18 @@ object VideoDownloadEngine {
             Regex("""<video[^>]*src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         )
 
-        var html = ""
-        for (rawHtml in htmlSources) {
-            html = rawHtml
+        var lastHtml = ""
+        var fetchedAnyHtml = false
+
+        if (url.substringBefore('?').endsWith(".mp4", ignoreCase = true) ||
+            url.substringBefore('?').endsWith(".webm", ignoreCase = true)
+        ) {
+            candidateUrls.add(url)
+        }
+
+        fun extractFromHtml(rawHtml: String) {
+            fetchedAnyHtml = true
+            lastHtml = rawHtml
             val normalizedHtml = rawHtml
                 .replace("\\u003C", "<", ignoreCase = true)
                 .replace("\\u003E", ">", ignoreCase = true)
@@ -381,6 +388,38 @@ object VideoDownloadEngine {
                 }
             }
         }
+
+        if (candidateUrls.isEmpty()) {
+            fetchPageHtml(url, VideoFormatFetcher.DESKTOP_UA)?.let { extractFromHtml(it) }
+        }
+        if (candidateUrls.isEmpty()) {
+            fetchPageHtml(url, MOBILE_UA)?.let { extractFromHtml(it) }
+        }
+        if (candidateUrls.isEmpty() &&
+            (url.contains("facebook.com", ignoreCase = true) || url.contains("fb.watch", ignoreCase = true))
+        ) {
+            val mobileUrl = url
+                .replace("://www.facebook.com", "://m.facebook.com")
+                .replace("://web.facebook.com", "://m.facebook.com")
+            if (mobileUrl != url) {
+                fetchPageHtml(mobileUrl, MOBILE_UA)?.let { extractFromHtml(it) }
+            }
+            if (candidateUrls.isEmpty()) {
+                val encoded = try { java.net.URLEncoder.encode(url, "UTF-8") } catch (_: Exception) { "" }
+                if (encoded.isNotBlank()) {
+                    fetchPageHtml(
+                        "https://www.facebook.com/plugins/video.php?href=$encoded&show_text=false",
+                        VideoFormatFetcher.DESKTOP_UA
+                    )?.let { extractFromHtml(it) }
+                }
+            }
+        }
+
+        if (!fetchedAnyHtml && candidateUrls.isEmpty()) {
+            return AttemptResult(null, "Could not open page.")
+        }
+
+        val html = lastHtml
 
         val referer = try {
             val u = java.net.URI(url)
@@ -472,7 +511,7 @@ object VideoDownloadEngine {
 
                 body.byteStream().use { input ->
                     FileOutputStream(outFile).use { output ->
-                        val buffer = ByteArray(64 * 1024)
+                        val buffer = ByteArray(128 * 1024)
                         var read: Int
                         var downloaded = 0L
                         while (input.read(buffer).also { read = it } != -1) {
@@ -556,7 +595,7 @@ object VideoDownloadEngine {
             return try {
                 resolver.openOutputStream(itemUri)?.use { out ->
                     FileInputStream(sourceFile).use { input ->
-                        input.copyTo(out)
+                        input.copyTo(out, 128 * 1024)
                     }
                 } ?: return null
 
@@ -579,7 +618,7 @@ object VideoDownloadEngine {
             val destFile = File(publicDir, finalDisplayName)
             FileInputStream(sourceFile).use { input ->
                 FileOutputStream(destFile).use { out ->
-                    input.copyTo(out)
+                    input.copyTo(out, 128 * 1024)
                 }
             }
             MediaScannerConnection.scanFile(

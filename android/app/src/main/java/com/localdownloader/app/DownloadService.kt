@@ -182,11 +182,18 @@ class DownloadService : Service() {
         )
 
         serviceScope.launch {
+            var lastNotifyAtMs = 0L
             try {
                 val saved = VideoDownloadEngine.executeDownloadWithUri(
                     context = applicationContext,
                     spec = spec
                 ) { pct, message ->
+                    val now = System.currentTimeMillis()
+                    if (pct != 0 && pct != 100 && (now - lastNotifyAtMs) < 350L) {
+                        return@executeDownloadWithUri
+                    }
+                    lastNotifyAtMs = now
+
                     DownloadHistoryManager.upsertActive(
                         id = downloadId,
                         title = displayTitle,

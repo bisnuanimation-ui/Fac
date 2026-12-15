@@ -46,15 +46,13 @@ object VideoFormatFetcher {
     }
 
     fun resolveRedirectUrl(rawUrl: String): String {
-        val shouldResolve = rawUrl.contains("/share/", ignoreCase = true) ||
+        val isShortOrShare = rawUrl.contains("/share/", ignoreCase = true) ||
             rawUrl.contains("fb.watch", ignoreCase = true) ||
             rawUrl.contains("vm.tiktok.com", ignoreCase = true) ||
             rawUrl.contains("vt.tiktok.com", ignoreCase = true) ||
-            rawUrl.contains("youtu.be", ignoreCase = true) ||
-            rawUrl.contains("instagram.com", ignoreCase = true) ||
-            rawUrl.contains("facebook.com", ignoreCase = true)
+            rawUrl.contains("youtu.be", ignoreCase = true)
 
-        if (!shouldResolve) return rawUrl
+        if (!isShortOrShare) return rawUrl
 
         return try {
             val req = Request.Builder()
@@ -69,8 +67,18 @@ object VideoFormatFetcher {
                 .build()
             httpClient.newCall(req).execute().use { res ->
                 val finalUrl = res.request.url.toString()
-                if (finalUrl.contains("/reel/") || finalUrl.contains("/watch") || finalUrl.contains("/videos/")) {
+                if (finalUrl.contains("/reel/") ||
+                    finalUrl.contains("/watch") ||
+                    finalUrl.contains("/videos/") ||
+                    finalUrl.contains("/p/") ||
+                    finalUrl.contains("youtube.com/watch")
+                ) {
                     return finalUrl
+                }
+                val needsCanonicalParse = finalUrl.contains("/share/", ignoreCase = true) ||
+                    finalUrl.contains("fb.watch", ignoreCase = true)
+                if (!needsCanonicalParse) {
+                    return if (isValidWebUrl(finalUrl)) finalUrl else rawUrl
                 }
                 val html = res.body?.string().orEmpty()
                 // Check og:url or canonical link when /share/ returns 200 OK instead of 302

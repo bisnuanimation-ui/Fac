@@ -64,9 +64,10 @@ dependencies {
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 
-    // On-device yt-dlp + ffmpeg engine (no external server, no login required)
+    // On-device yt-dlp + ffmpeg + aria2c engine (no external server, no login required)
     implementation "io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid"
     implementation "io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid"
+    implementation "io.github.junkfood02.youtubedl-android:aria2c:$youtubedlAndroid"
 
     // Firebase Remote Config
     implementation platform('com.google.firebase:firebase-bom:33.1.2')

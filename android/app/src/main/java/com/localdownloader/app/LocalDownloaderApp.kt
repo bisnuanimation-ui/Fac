@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 
@@ -18,6 +19,9 @@ class LocalDownloaderApp : Application() {
 
         @Volatile
         private var ffmpegInitialized = false
+
+        @Volatile
+        private var aria2cInitialized = false
 
         @Volatile
         var lastInitError: String? = null
@@ -50,10 +54,21 @@ class LocalDownloaderApp : Application() {
                 }
             }
 
+            // Initialize Aria2c separately for faster multi-connection downloads
+            if (!aria2cInitialized) {
+                try {
+                    Aria2c.getInstance().init(appCtx)
+                    aria2cInitialized = true
+                } catch (_: Throwable) {
+                    // Gracefully fall back to native yt-dlp downloader
+                }
+            }
+
             return ytdlInitialized
         }
 
         fun isFfmpegReady(): Boolean = ffmpegInitialized
+        fun isAria2cReady(): Boolean = aria2cInitialized
     }
 
     override fun onCreate() {
