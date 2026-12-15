@@ -358,22 +358,12 @@
                 android:textSize="14sp"
                 android:visibility="gone" />
 
-            <com.google.android.material.materialswitch.MaterialSwitch
-                android:id="@+id/switchBubble"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:minHeight="44dp"
-                android:text="@string/toggle_bubble"
-                android:textColor="@color/ink_secondary"
-                android:textSize="13sp" />
-
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnConnectedApps"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="20dp"
                 android:text="Connected apps"
                 android:textAllCaps="false"
                 android:textColor="@color/ink_primary"

@@ -42,8 +42,8 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        overlayManager = FloatingButtonOverlayManager(applicationContext)
-        // Evaluate immediately if a connected app is already open
+        // Pass Service context (not applicationContext) so TYPE_ACCESSIBILITY_OVERLAY is authorized
+        overlayManager = FloatingButtonOverlayManager(this)
         try {
             val currentPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
             if (currentPkg.isNotBlank() && ConnectedAppsPrefs.isPackageEnabled(this, currentPkg)) {
@@ -57,10 +57,19 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pkg = event.packageName?.toString().orEmpty()
-        if (pkg.isBlank() || pkg == packageName) {
-            if (pkg == packageName) {
-                scheduleHide(0L)
-            }
+        if (pkg.isBlank()) return
+
+        // Ignore system overlays & keyboards so they never wipe activePackage or hide the button
+        if (pkg == "com.android.systemui" ||
+            pkg.contains("inputmethod", ignoreCase = true) ||
+            pkg.contains("gboard", ignoreCase = true) ||
+            pkg.contains("keyboard", ignoreCase = true)
+        ) {
+            return
+        }
+
+        if (pkg == packageName) {
+            scheduleHide(0L)
             return
         }
 
@@ -136,6 +145,12 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             rootInActiveWindow
         } catch (_: Exception) {
             null
+        }
+
+        if (root == null && force && ConnectedAppsPrefs.isPackageEnabled(this, activePackage)) {
+            // HiOS/XOS/MIUI often return null rootInActiveWindow for ~300ms during activity transition
+            handler.postDelayed({ evaluateVideoContext(force = false) }, 450L)
+            return
         }
 
         val mediaActive = isAudioPlaying()
@@ -302,7 +317,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         private const val SCROLL_HIDE_THRESHOLD_PX = 120
         private const val SCROLL_SHOW_THRESHOLD_PX = 60
         private const val SCROLL_ABSOLUTE_HIDE_PX = 500
-        private const val MAX_SEARCH_DEPTH = 12
-        private const val MAX_CHILDREN_PER_NODE = 20
+        private const val MAX_SEARCH_DEPTH = 16
+        private const val MAX_CHILDREN_PER_NODE = 24
     }
 }

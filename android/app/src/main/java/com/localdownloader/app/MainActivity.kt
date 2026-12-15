@@ -60,11 +60,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) {
         if (canDrawOverlays()) {
-            startBubbleService()
-            binding.switchBubble.isChecked = true
-        } else {
-            binding.switchBubble.isChecked = false
-            showStatus("Enable 'Display over other apps' to use the floating bubble.", isError = true)
+            Toast.makeText(this, "Overlay permission granted.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -129,9 +125,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        binding.switchBubble.setOnCheckedChangeListener(null)
-        binding.switchBubble.isChecked = FloatingBubbleService.isRunning && canDrawOverlays()
-        attachBubbleSwitchListener()
+        // Stop legacy FloatingBubbleService if an older install left it running
+        stopService(Intent(this, FloatingBubbleService::class.java))
         DownloadHistoryManager.setProgressListener {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
@@ -259,8 +254,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnConnectedApps.setOnClickListener {
             showConnectedAppsSheet()
         }
-
-        attachBubbleSwitchListener()
     }
 
     private fun showConnectedAppsSheet() {
@@ -645,41 +638,6 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             showStatus("Could not open link.", isError = true)
         }
-    }
-
-    private fun attachBubbleSwitchListener() {
-        binding.switchBubble.setOnCheckedChangeListener { _, isChecked ->
-            if (isChecked) {
-                if (canDrawOverlays()) startBubbleService() else guideOverlayPermission()
-            } else {
-                stopService(Intent(this, FloatingBubbleService::class.java))
-            }
-        }
-    }
-
-    private fun guideOverlayPermission() {
-        AlertDialog.Builder(this)
-            .setTitle("Floating bubble permission")
-            .setMessage("Enable 'Display over other apps' so you can trigger downloads from anywhere.")
-            .setPositiveButton("Open settings") { _, _ ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    overlayPermissionLauncher.launch(intent)
-                }
-            }
-            .setNegativeButton("Not now") { _, _ ->
-                binding.switchBubble.isChecked = false
-            }
-            .show()
-    }
-
-    private fun startBubbleService() {
-        val intent = Intent(this, FloatingBubbleService::class.java)
-        ContextCompat.startForegroundService(this, intent)
-        showStatus("Floating bubble enabled.", isError = false)
     }
 
     private fun readClipboardUrl(): String {

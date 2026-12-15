@@ -32,7 +32,9 @@ class FloatingButtonOverlayManager(private val context: Context) {
     fun show(sourcePackage: String, anchorX: Int? = null, anchorY: Int? = null) {
         currentSourcePackage = sourcePackage
         mainHandler.post {
-            if (!canDrawOverlays()) return@post
+            val isAccessibilityOverlay = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 &&
+                context is android.accessibilityservice.AccessibilityService
+            if (!isAccessibilityOverlay && !canDrawOverlays()) return@post
 
             val density = context.resources.displayMetrics.density
             val screenW = context.resources.displayMetrics.widthPixels
@@ -76,7 +78,11 @@ class FloatingButtonOverlayManager(private val context: Context) {
                     handleButtonTap()
                 }
 
-                val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 &&
+                    context is android.accessibilityservice.AccessibilityService
+                ) {
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 } else {
                     @Suppress("DEPRECATION")
