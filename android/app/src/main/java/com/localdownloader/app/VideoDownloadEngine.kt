@@ -68,7 +68,9 @@ object VideoDownloadEngine {
             onProgress(4, "Preparing link...")
             val needsRedirectResolve = spec.url.contains("/share/", ignoreCase = true) ||
                 spec.url.contains("fb.watch", ignoreCase = true) ||
-                spec.url.contains("youtu.be", ignoreCase = true)
+                spec.url.contains("youtu.be", ignoreCase = true) ||
+                spec.url.contains("vm.tiktok.com", ignoreCase = true) ||
+                spec.url.contains("vt.tiktok.com", ignoreCase = true)
             val resolvedUrl = if (needsRedirectResolve) {
                 VideoFormatFetcher.resolveRedirectUrl(spec.url)
             } else {
@@ -98,11 +100,20 @@ object VideoDownloadEngine {
                     if (!second.errorSummary.isNullOrBlank()) lastError = second.errorSummary
                 }
 
-                // If Facebook returns "Cannot parse data", update bundled yt-dlp to latest NIGHTLY once and retry
+                // If extractor fails (YouTube/Facebook/TikTok/Instagram), update yt-dlp to NIGHTLY once and retry
                 val isFb = resolvedUrl.contains("facebook.com", ignoreCase = true) ||
                     resolvedUrl.contains("fb.watch", ignoreCase = true)
-                val parseBroken = lastError?.contains("cannot parse data", ignoreCase = true) == true
-                if (downloadedFile == null && isFb && parseBroken && !ytdlpForceUpdated) {
+                val isYt = resolvedUrl.contains("youtube.com", ignoreCase = true) ||
+                    resolvedUrl.contains("youtu.be", ignoreCase = true)
+                val shouldUpdateRetry = lastError?.let {
+                    it.contains("cannot parse data", ignoreCase = true) ||
+                        it.contains("403", ignoreCase = true) ||
+                        it.contains("unable to extract", ignoreCase = true) ||
+                        it.contains("sign in", ignoreCase = true) ||
+                        it.contains("format", ignoreCase = true)
+                } == true
+
+                if (downloadedFile == null && shouldUpdateRetry && !ytdlpForceUpdated) {
                     ytdlpForceUpdated = true
                     onProgress(15, "Updating extractor...")
                     try {
@@ -117,10 +128,25 @@ object VideoDownloadEngine {
                         tempDir,
                         resolvedSpec,
                         "best[ext=mp4]/bestvideo+bestaudio/best",
-                        onProgress
+                        onProgress,
+                        extraYouTubeClients = if (isYt) "android_vr,tv,web" else null
                     )
                     downloadedFile = updatedRetry.file
                     if (!updatedRetry.errorSummary.isNullOrBlank()) lastError = updatedRetry.errorSummary
+                }
+
+                // YouTube alternate client retry (handles Android/iOS/TV client blocks without login)
+                if (downloadedFile == null && isYt) {
+                    onProgress(16, "Trying alternate YouTube client...")
+                    val ytAlt = tryYtDlp(
+                        tempDir,
+                        resolvedSpec,
+                        "best[ext=mp4]/bestvideo+bestaudio/best",
+                        onProgress,
+                        extraYouTubeClients = "tv,android,mweb"
+                    )
+                    downloadedFile = ytAlt.file
+                    if (!ytAlt.errorSummary.isNullOrBlank()) lastError = ytAlt.errorSummary
                 }
 
                 // Facebook mobile & embed plugin fallbacks
@@ -188,9 +214,15 @@ object VideoDownloadEngine {
         spec: DownloadRequestSpec,
         selector: String,
         onProgress: (Int, String) -> Unit,
-        userAgent: String = VideoFormatFetcher.DESKTOP_UA
+        userAgent: String? = null,
+        extraYouTubeClients: String? = null
     ): AttemptResult {
         return try {
+            val lowerUrl = spec.url.lowercase()
+            val isYouTube = lowerUrl.contains("youtube.com") || lowerUrl.contains("youtu.be")
+            val isTikTok = lowerUrl.contains("tiktok.com")
+            val isInstagram = lowerUrl.contains("instagram.com")
+
             val referer = try {
                 val u = java.net.URI(spec.url)
                 if (u.scheme != null && u.host != null) "${u.scheme}://${u.host}/" else null
@@ -210,8 +242,17 @@ object VideoDownloadEngine {
                 addOption("--socket-timeout", "15")
                 addOption("--retries", "2")
                 addOption("--fragment-retries", "2")
-                addOption("--user-agent", userAgent)
-                referer?.let { addOption("--add-header", "Referer:$it") }
+
+                // Let yt-dlp use its native client headers for YouTube, TikTok, and Instagram
+                // (forcing a Desktop Chrome UA breaks signatures and causes HTTP 403 / bot checks)
+                if (isYouTube) {
+                    val clients = extraYouTubeClients ?: "android,ios,mweb,web"
+                    addOption("--extractor-args", "youtube:player_client=$clients")
+                } else if (!isTikTok && !isInstagram) {
+                    addOption("--user-agent", userAgent ?: VideoFormatFetcher.DESKTOP_UA)
+                    referer?.let { addOption("--add-header", "Referer:$it") }
+                }
+
                 addOption("-f", selector)
                 addOption("-o", "${tempDir.absolutePath}/%(title).70s.%(ext)s")
                 if (spec.isAudio) {
