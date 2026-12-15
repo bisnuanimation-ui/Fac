@@ -206,16 +206,15 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
         if (isYouTube) {
             // Strictly show ONLY when YouTube's Like button is visibly on screen.
-            // When user scrolls down into comments/recommendations (likeRect == null),
-            // hide cleanly instead of popping up over video thumbnails.
+            // Position directly to the LEFT of the Like icon (between Subscribe and Like).
             if (likeRect != null) {
                 isScrolledDown = false
                 consecutiveMissCount = 0
                 val density = resources.displayMetrics.density
-                val btnSizePx = (36 * density).toInt()
-                val gapPx = (8 * density).toInt()
-                pendingAnchorX = likeRect.centerX() - (btnSizePx / 2)
-                pendingAnchorY = likeRect.top - btnSizePx - gapPx
+                val btnSizePx = (32 * density).toInt()
+                val gapPx = (3 * density).toInt()
+                pendingAnchorX = (likeRect.left - btnSizePx - gapPx).coerceAtLeast(8)
+                pendingAnchorY = likeRect.centerY() - (btnSizePx / 2)
                 scheduleShow(if (isButtonLogicalVisible) 0L else DEBOUNCE_SHOW_MS)
             } else {
                 consecutiveMissCount++
@@ -279,14 +278,21 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             visited++
 
             val desc = node.contentDescription?.toString()?.lowercase()?.trim().orEmpty()
+            val text = node.text?.toString()?.lowercase()?.trim().orEmpty()
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
             val isDislike = desc.contains("dislike") || viewId.contains("dislike")
-            val isLikeNode = !isDislike && (
+            val isViewsOrMetadata = desc.contains("views") || text.contains("views") || desc.contains("ago")
+            val isLikeNode = !isDislike && !isViewsOrMetadata && (
                 desc.contains("like this video") ||
+                    desc.contains("i like this") ||
+                    desc.contains("unlike") ||
                     desc == "like" ||
-                    (desc.startsWith("like ") && !desc.contains("likes")) ||
+                    desc.startsWith("like,") ||
+                    desc.startsWith("like ") ||
                     viewId.contains("like_button") ||
-                    viewId.contains("segmented_like")
+                    viewId.contains("segmented_like") ||
+                    viewId.contains("thumbs_up") ||
+                    (node.isClickable && text == "like")
                 )
 
             if (isLikeNode) {
@@ -441,8 +447,8 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         private const val SCROLL_HIDE_THRESHOLD_PX = 140
         private const val SCROLL_SHOW_THRESHOLD_PX = 60
         private const val SCROLL_ABSOLUTE_HIDE_PX = 500
-        private const val MAX_SEARCH_DEPTH = 16
-        private const val MAX_CHILDREN_PER_NODE = 24
-        private const val MAX_NODES_VISITED = 800
+        private const val MAX_SEARCH_DEPTH = 18
+        private const val MAX_CHILDREN_PER_NODE = 40
+        private const val MAX_NODES_VISITED = 1400
     }
 }

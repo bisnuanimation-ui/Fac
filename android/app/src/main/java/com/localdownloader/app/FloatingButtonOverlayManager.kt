@@ -40,7 +40,7 @@ class FloatingButtonOverlayManager(private val context: Context) {
             val density = context.resources.displayMetrics.density
             val screenW = context.resources.displayMetrics.widthPixels
             val screenH = context.resources.displayMetrics.heightPixels
-            val btnSizePx = (36 * density).toInt()
+            val btnSizePx = (32 * density).toInt()
 
             val targetGravity: Int
             val targetX: Int
