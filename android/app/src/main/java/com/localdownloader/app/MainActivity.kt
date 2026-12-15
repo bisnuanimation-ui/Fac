@@ -358,6 +358,76 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(dividerColor)
         })
 
+        val qualityHeader = TextView(this).apply {
+            text = "Default Download Quality"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(inkPrimary)
+            setPadding(0, 0, 0, (4 * density).toInt())
+        }
+        root.addView(qualityHeader)
+
+        val autoQualitySwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+            text = "Auto-download using saved quality"
+            textSize = 13f
+            setTextColor(inkPrimary)
+            isChecked = DownloadPrefs.isAutoDownloadEnabled(this@MainActivity)
+            setOnCheckedChangeListener { _, isChecked ->
+                DownloadPrefs.setAutoDownloadEnabled(this@MainActivity, isChecked)
+            }
+        }
+        root.addView(autoQualitySwitch)
+
+        val defaultQualityRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, (6 * density).toInt(), 0, (4 * density).toInt())
+            isClickable = true
+            isFocusable = true
+        }
+        val defaultQualityLabel = TextView(this).apply {
+            text = "Saved quality"
+            textSize = 13f
+            setTextColor(inkPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val defaultQualityValue = TextView(this).apply {
+            text = "${DownloadPrefs.labelFor(DownloadPrefs.getDefaultQuality(this@MainActivity))} ▾"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(inkPrimary)
+        }
+        defaultQualityRow.addView(defaultQualityLabel)
+        defaultQualityRow.addView(defaultQualityValue)
+        defaultQualityRow.setOnClickListener {
+            val qualities = DownloadPrefs.ALL_QUALITIES
+            val labels = qualities.map { DownloadPrefs.labelFor(it) }.toTypedArray()
+            val currentIdx = qualities.indexOf(DownloadPrefs.getDefaultQuality(this@MainActivity))
+                .coerceAtLeast(0)
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Choose default quality")
+                .setSingleChoiceItems(labels, currentIdx) { picker, which ->
+                    val chosen = qualities[which]
+                    DownloadPrefs.setDefaultQuality(this@MainActivity, chosen)
+                    defaultQualityValue.text = "${DownloadPrefs.labelFor(chosen)} ▾"
+                    picker.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+        root.addView(defaultQualityRow)
+
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                1
+            ).apply {
+                topMargin = (14 * density).toInt()
+                bottomMargin = (10 * density).toInt()
+            }
+            setBackgroundColor(dividerColor)
+        })
+
         val permHeader = TextView(this).apply {
             text = "Required Permissions"
             textSize = 13f

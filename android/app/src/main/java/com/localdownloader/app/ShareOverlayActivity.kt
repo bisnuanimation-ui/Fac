@@ -20,11 +20,15 @@ import kotlinx.coroutines.withContext
 /**
  * Transparent overlay activity triggered directly by:
  *  - Android Share (ACTION_SEND)
- *  - Floating download button (EXTRA_READ_CLIPBOARD = true, which safely reads the
- *    newly copied YouTube URL once this foreground activity gains window focus,
- *    bypassing Android 10+/13 background clipboard restrictions).
+ *  - Floating download button (EXTRA_READ_CLIPBOARD = true, reads the newly copied
+ *    YouTube URL once this foreground activity gains window focus on Android 13).
  *
- * Tapping any resolution option starts the background download immediately and closes.
+ * Uses DownloadPrefs:
+ *  - When auto-download with saved quality is ON, starts the background download
+ *    immediately WITHOUT popping up a sheet and keeps the user inside YouTube.
+ *  - Otherwise shows only the compact resolution sheet over YouTube, saves the
+ *    picked resolution for next time, starts downloading immediately, and returns
+ *    directly back to YouTube.
  */
 class ShareOverlayActivity : AppCompatActivity() {
 
@@ -50,7 +54,7 @@ class ShareOverlayActivity : AppCompatActivity() {
         if (VideoFormatFetcher.isValidWebUrl(cleanedUrl)) {
             RemoteConfigManager.fetchAndActivate(applicationContext)
             sheetOpened = true
-            showOverlaySheet(cleanedUrl)
+            handleResolvedUrl(cleanedUrl)
             return
         }
 
@@ -61,7 +65,7 @@ class ShareOverlayActivity : AppCompatActivity() {
         }
 
         Toast.makeText(this, "No valid video link found.", Toast.LENGTH_SHORT).show()
-        finish()
+        closeBackToSource()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -71,12 +75,49 @@ class ShareOverlayActivity : AppCompatActivity() {
             val clipUrl = readClipboardUrl()
             if (VideoFormatFetcher.isValidWebUrl(clipUrl)) {
                 sheetOpened = true
-                showOverlaySheet(clipUrl)
+                handleResolvedUrl(clipUrl)
             } else {
                 Toast.makeText(this, "No video link copied yet.", Toast.LENGTH_SHORT).show()
-                finish()
+                closeBackToSource()
             }
         }
+    }
+
+    private fun handleResolvedUrl(url: String) {
+        // If user enabled "Auto-download with saved quality", skip the sheet completely
+        // and stay right inside YouTube!
+        if (DownloadPrefs.isAutoDownloadEnabled(this)) {
+            val savedOption = DownloadPrefs.formatOptionFor(DownloadPrefs.getDefaultQuality(this))
+            startDownloadService(url, savedOption)
+            closeBackToSource()
+            return
+        }
+        showOverlaySheet(url)
+    }
+
+    private fun startDownloadService(url: String, selectedOption: FormatOption) {
+        if (downloadStarted) return
+        downloadStarted = true
+        val serviceIntent = Intent(this, DownloadService::class.java).apply {
+            action = DownloadService.ACTION_START_DOWNLOAD
+            putExtra(DownloadService.EXTRA_URL, url)
+            putExtra(DownloadService.EXTRA_FORMAT, selectedOption.formatSelector)
+            putExtra(DownloadService.EXTRA_IS_AUDIO, selectedOption.isAudio)
+            putExtra(DownloadService.EXTRA_EXT, selectedOption.ext)
+            putExtra(DownloadService.EXTRA_AUDIO_QUALITY, selectedOption.audioQuality)
+            putExtra(DownloadService.EXTRA_LABEL, selectedOption.label)
+        }
+        ContextCompat.startForegroundService(this, serviceIntent)
+        Toast.makeText(
+            this,
+            "Downloading (${selectedOption.label})...",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun closeBackToSource() {
+        moveTaskToBack(true)
+        finish()
     }
 
     private fun readClipboardUrl(): String {
@@ -113,7 +154,7 @@ class ShareOverlayActivity : AppCompatActivity() {
 
         dialog.setOnDismissListener {
             if (!isFinishing) {
-                finish()
+                closeBackToSource()
             }
         }
 
@@ -127,38 +168,37 @@ class ShareOverlayActivity : AppCompatActivity() {
 
                 if (!dialog.isShowing || isFinishing) return@launch
 
-                fun startDownloadNow(selectedOption: FormatOption) {
-                    if (downloadStarted) return
-                    downloadStarted = true
-                    val serviceIntent = Intent(this@ShareOverlayActivity, DownloadService::class.java).apply {
-                        action = DownloadService.ACTION_START_DOWNLOAD
-                        putExtra(DownloadService.EXTRA_URL, metadata.resolvedUrl)
-                        putExtra(DownloadService.EXTRA_FORMAT, selectedOption.formatSelector)
-                        putExtra(DownloadService.EXTRA_IS_AUDIO, selectedOption.isAudio)
-                        putExtra(DownloadService.EXTRA_EXT, selectedOption.ext)
-                        putExtra(DownloadService.EXTRA_AUDIO_QUALITY, selectedOption.audioQuality)
-                        putExtra(DownloadService.EXTRA_LABEL, selectedOption.label)
+                fun pickAndStart(selectedOption: FormatOption) {
+                    // Remember last selected quality so users can auto-download future videos
+                    val savedHeight = if (selectedOption.isAudio) {
+                        DownloadPrefs.QUALITY_AUDIO_MP3
+                    } else {
+                        Regex("""(\d+)""").find(selectedOption.id)?.groupValues?.get(1)?.toIntOrNull()
+                            ?: DownloadPrefs.getDefaultQuality(this@ShareOverlayActivity)
                     }
-                    ContextCompat.startForegroundService(this@ShareOverlayActivity, serviceIntent)
-                    Toast.makeText(
-                        this@ShareOverlayActivity,
-                        "Downloading (${selectedOption.label})...",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    DownloadPrefs.setDefaultQuality(this@ShareOverlayActivity, savedHeight)
+                    startDownloadService(metadata.resolvedUrl, selectedOption)
                     dialog.dismiss()
+                }
+
+                val savedDefault = DownloadPrefs.getDefaultQuality(this@ShareOverlayActivity)
+                val settingsWithSaved = if (savedDefault != DownloadPrefs.QUALITY_AUDIO_MP3) {
+                    RemoteConfigManager.current().copy(defaultVideoQuality = savedDefault)
+                } else {
+                    RemoteConfigManager.current()
                 }
 
                 val getSelectedOption = QualitySheetBinder.bind(
                     context = this@ShareOverlayActivity,
                     sheetView = view,
                     metadata = metadata,
-                    settings = RemoteConfigManager.current(),
-                    onOptionPicked = { option -> startDownloadNow(option) }
+                    settings = settingsWithSaved,
+                    onOptionPicked = { option -> pickAndStart(option) }
                 )
 
                 btnStart.isEnabled = true
                 btnStart.setOnClickListener {
-                    startDownloadNow(getSelectedOption())
+                    pickAndStart(getSelectedOption())
                 }
             } catch (e: Exception) {
                 Toast.makeText(
@@ -169,7 +209,7 @@ class ShareOverlayActivity : AppCompatActivity() {
                 if (dialog.isShowing) {
                     dialog.dismiss()
                 } else {
-                    finish()
+                    closeBackToSource()
                 }
             }
         }

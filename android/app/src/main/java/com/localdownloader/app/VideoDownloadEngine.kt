@@ -274,7 +274,7 @@ object VideoDownloadEngine {
                 addOption("--retries", "2")
                 addOption("--fragment-retries", "2")
 
-                if (useAria2c && !isTikTok && !isInstagram) {
+                if (useAria2c && !isYouTube && !isTikTok && !isInstagram) {
                     addOption("--downloader", "libaria2c.so")
                     addOption(
                         "--downloader-args",
