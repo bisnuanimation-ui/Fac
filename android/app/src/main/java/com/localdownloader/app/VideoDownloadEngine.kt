@@ -159,7 +159,14 @@ object VideoDownloadEngine {
                     } else {
                         "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
                     }
-                    val clientOrder = listOf("android_vr", "ios", "tv_embedded,mweb", "android")
+                    val clientOrder = listOf(
+                        "android_vr",
+                        "tv",
+                        "tv_embedded,mweb",
+                        "ios",
+                        "web_embedded",
+                        "android"
+                    )
                     for (client in clientOrder) {
                         if (downloadedFile != null) break
                         onProgress(16, "Trying YouTube ($client)...")
@@ -455,8 +462,10 @@ object VideoDownloadEngine {
         val msg = raw.orEmpty().trim()
         val lower = msg.lowercase()
         return when {
+            lower.contains("not a bot") ->
+                "YouTube temporarily blocked this IP (bot check). Switch Wi-Fi/data or try again shortly."
             lower.contains("private") -> "This video is private or restricted."
-            lower.contains("login") || lower.contains("sign in") || lower.contains("not a bot") ->
+            lower.contains("login") || lower.contains("sign in") ->
                 "This link requires login to access."
             lower.contains("no video formats found") ->
                 "No downloadable video formats found."
