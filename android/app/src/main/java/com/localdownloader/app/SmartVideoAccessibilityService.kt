@@ -1,23 +1,26 @@
 package com.localdownloader.app
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 
 /**
- * YouTube-only AccessibilityService with a zero-blink state machine.
- *
- * Places the compact 28dp floating download button strictly in the gap between
- * YouTube's Subscribe button and Like button:
- *  1. Primary anchor: directly to the LEFT of the Like button.
- *  2. Reliable fallback: directly to the RIGHT of the Subscribe/Subscribed button
- *     (since YouTube's Litho UI sometimes omits Like's contentDescription).
- *
- * Hides immediately when leaving YouTube or scrolling down into comments/recommendations.
+ * YouTube-only AccessibilityService:
+ *  - Shows the compact 28dp floating download button strictly in the gap between
+ *    YouTube's Subscribe button and Like button.
+ *  - Stays solidly visible for 20 full seconds (NO blinking, NO early miss-hide!).
+ *  - Hides early ONLY when leaving YouTube or scrolling down into comments/recommendations.
+ *  - Tapping the button grabs the current YouTube video link (via clipboard or automatic
+ *    Share -> Copy link) and opens ShareOverlayActivity directly to pick video resolution
+ *    and start downloading immediately.
  */
 class SmartVideoAccessibilityService : AccessibilityService() {
 
@@ -28,8 +31,8 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     private var isScrolledDown: Boolean = false
     private var isButtonVisible: Boolean = false
     private var autoHideDismissedForCurrentVideo: Boolean = false
+    private var isCapturingLink: Boolean = false
     private var lastEvaluateAtMs: Long = 0L
-    private var consecutiveMissCount: Int = 0
     private var lockedAnchorX: Int? = null
     private var lockedAnchorY: Int? = null
 
@@ -42,7 +45,9 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         isServiceConnected = true
-        overlayManager = FloatingButtonOverlayManager(this)
+        overlayManager = FloatingButtonOverlayManager(this) {
+            onFloatingButtonTapped()
+        }
         try {
             val currentPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
             if (currentPkg == YOUTUBE_PKG && isAllowed()) {
@@ -69,7 +74,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
         // Strictly YouTube only — hide immediately for every other app
         if (pkg != YOUTUBE_PKG) {
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isCapturingLink) {
                 inYouTube = false
                 isScrolledDown = false
                 hideImmediately()
@@ -86,19 +91,21 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (isCapturingLink) return
                 isScrolledDown = false
                 autoHideDismissedForCurrentVideo = false
-                consecutiveMissCount = 0
                 evaluateYouTube()
                 handler.removeCallbacks(delayedRetryRunnable)
                 handler.postDelayed(delayedRetryRunnable, 450L)
             }
 
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                if (isCapturingLink) return
                 handleScrollEvent(event)
             }
 
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (isCapturingLink) return
                 val now = System.currentTimeMillis()
                 if (now - lastEvaluateAtMs >= EVAL_THROTTLE_MS) {
                     evaluateYouTube()
@@ -122,13 +129,11 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             deltaY < -SCROLL_SHOW_THRESHOLD_PX -> {
                 isScrolledDown = false
                 autoHideDismissedForCurrentVideo = false
-                consecutiveMissCount = 0
                 evaluateYouTube()
             }
             event.fromIndex == 0 && event.scrollY in 0..40 -> {
                 isScrolledDown = false
                 autoHideDismissedForCurrentVideo = false
-                consecutiveMissCount = 0
                 evaluateYouTube()
             }
         }
@@ -141,46 +146,140 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         }
         if (isScrolledDown || autoHideDismissedForCurrentVideo) return
 
+        // Once the button is already visible, KEEP IT ROCK-SOLID for the full 20 seconds!
+        // Never hide early on a missed accessibility frame (that caused blinking).
         lastEvaluateAtMs = System.currentTimeMillis()
-        val root = findYouTubeRoot() ?: return // Never hide on a transient null root frame
+        val root = findYouTubeRoot() ?: return
 
         val density = resources.displayMetrics.density
         val btnSizePx = (32 * density).toInt()
         val gapPx = (4 * density).toInt()
         val screenW = resources.displayMetrics.widthPixels
 
-        val anchor = findActionBarAnchor(root, btnSizePx, gapPx, screenW)
-        if (anchor != null) {
-            consecutiveMissCount = 0
-            val (newX, newY) = anchor
-            val prevX = lockedAnchorX
-            val prevY = lockedAnchorY
-            val shouldMove = prevX == null || prevY == null ||
-                kotlin.math.abs(prevX - newX) > ANCHOR_DEADZONE_PX ||
-                kotlin.math.abs(prevY - newY) > ANCHOR_DEADZONE_PX
+        val anchor = findActionBarAnchor(root, btnSizePx, gapPx, screenW) ?: return
+        val (newX, newY) = anchor
 
-            if (!isButtonVisible) {
-                lockedAnchorX = newX
-                lockedAnchorY = newY
-                isButtonVisible = true
-                overlayManager?.show(YOUTUBE_PKG, newX, newY)
-                // Stay visible for 10 seconds, then hide automatically so viewer is undisturbed
-                handler.removeCallbacks(autoHideRunnable)
-                handler.postDelayed(autoHideRunnable, AUTO_HIDE_MS)
-            } else if (shouldMove) {
-                lockedAnchorX = newX
-                lockedAnchorY = newY
-                overlayManager?.show(YOUTUBE_PKG, newX, newY)
-            }
+        if (!isButtonVisible) {
+            lockedAnchorX = newX
+            lockedAnchorY = newY
+            isButtonVisible = true
+            overlayManager?.show(YOUTUBE_PKG, newX, newY)
+            // Stay solidly visible for 20 full seconds, then hide automatically
+            handler.removeCallbacks(autoHideRunnable)
+            handler.postDelayed(autoHideRunnable, AUTO_HIDE_MS)
         } else {
-            // Only hide after several consecutive misses so video animations never cause blinking
-            if (isButtonVisible) {
-                consecutiveMissCount++
-                if (consecutiveMissCount >= MISS_HIDE_THRESHOLD) {
-                    hideImmediately()
-                }
+            // Only adjust position if the row moved significantly (e.g. Subscribe pill loaded in)
+            val prevX = lockedAnchorX ?: newX
+            val prevY = lockedAnchorY ?: newY
+            if (kotlin.math.abs(prevX - newX) > ANCHOR_DEADZONE_PX ||
+                kotlin.math.abs(prevY - newY) > ANCHOR_DEADZONE_PX
+            ) {
+                lockedAnchorX = newX
+                lockedAnchorY = newY
+                overlayManager?.show(YOUTUBE_PKG, newX, newY)
             }
         }
+    }
+
+    /**
+     * One-tap flow: tries clipboard YouTube URL first; otherwise automatically clicks
+     * YouTube's Share -> Copy link and launches ShareOverlayActivity immediately so the
+     * user can pick a video resolution and start downloading right away.
+     */
+    private fun onFloatingButtonTapped() {
+        val existingUrl = readClipboardUrl()
+        if (isYouTubeUrl(existingUrl)) {
+            openResolutionSheet(existingUrl)
+            return
+        }
+
+        val root = findYouTubeRoot()
+        val shareNode = root?.let { findShareButton(it) }
+        if (shareNode == null) {
+            Toast.makeText(
+                this,
+                "Tap Share → Copy link or Share → local downloader.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        isCapturingLink = true
+        val clickedShare = shareNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (!clickedShare) {
+            isCapturingLink = false
+            Toast.makeText(
+                this,
+                "Tap Share → local downloader to pick resolution.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        // Wait briefly for YouTube's share sheet to open, tap "Copy link", then launch sheet
+        handler.postDelayed({ attemptCopyLinkFromShareSheet(attemptsLeft = 4) }, 380L)
+    }
+
+    private fun attemptCopyLinkFromShareSheet(attemptsLeft: Int) {
+        val root = findYouTubeRoot()
+        val copyNode = root?.let { findCopyLinkNode(it) }
+        if (copyNode != null && copyNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            handler.postDelayed({
+                isCapturingLink = false
+                val copied = readClipboardUrl()
+                if (VideoFormatFetcher.isValidWebUrl(copied)) {
+                    openResolutionSheet(copied)
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Link not copied. Tap Share → local downloader.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }, 260L)
+            return
+        }
+
+        if (attemptsLeft > 1) {
+            handler.postDelayed({ attemptCopyLinkFromShareSheet(attemptsLeft - 1) }, 260L)
+        } else {
+            isCapturingLink = false
+            Toast.makeText(
+                this,
+                "Tap Copy link or Share → local downloader.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun openResolutionSheet(videoUrl: String) {
+        hideImmediately()
+        val intent = Intent(this, ShareOverlayActivity::class.java).apply {
+            action = Intent.ACTION_SEND
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, videoUrl)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Could not open resolution picker.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun readClipboardUrl(): String {
+        return try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val text = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            VideoFormatFetcher.extractFirstUrl(text)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun isYouTubeUrl(url: String): Boolean {
+        return VideoFormatFetcher.isValidWebUrl(url) &&
+            (url.contains("youtube.com", ignoreCase = true) || url.contains("youtu.be", ignoreCase = true))
     }
 
     private fun findYouTubeRoot(): AccessibilityNodeInfo? {
@@ -203,10 +302,62 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun findShareButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        queue.add(root to 0)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < MAX_NODES_VISITED) {
+            val (node, depth) = queue.removeFirst()
+            visited++
+            val desc = node.contentDescription?.toString()?.lowercase()?.trim().orEmpty()
+            val text = node.text?.toString()?.lowercase()?.trim().orEmpty()
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val isShare =
+                desc == "share" ||
+                    desc.startsWith("share ") ||
+                    text == "share" ||
+                    viewId.contains("share_button")
+            if (isShare && node.isClickable) return node
+            if (depth >= MAX_SEARCH_DEPTH) continue
+            val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
+            for (i in 0 until count) {
+                val child = try { node.getChild(i) } catch (_: Exception) { null } ?: continue
+                queue.add(child to (depth + 1))
+            }
+        }
+        return null
+    }
+
+    private fun findCopyLinkNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        queue.add(root to 0)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 600) {
+            val (node, depth) = queue.removeFirst()
+            visited++
+            val desc = node.contentDescription?.toString()?.lowercase()?.trim().orEmpty()
+            val text = node.text?.toString()?.lowercase()?.trim().orEmpty()
+            if (desc.contains("copy link") || text.contains("copy link")) {
+                var current: AccessibilityNodeInfo? = node
+                while (current != null && !current.isClickable) {
+                    current = current.parent
+                }
+                return current ?: node
+            }
+            if (depth >= MAX_SEARCH_DEPTH) continue
+            val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
+            for (i in 0 until count) {
+                val child = try { node.getChild(i) } catch (_: Exception) { null } ?: continue
+                queue.add(child to (depth + 1))
+            }
+        }
+        return null
+    }
+
     /**
      * Single-pass bounded BFS looking for both:
-     *  - YouTube's Like button (primary anchor: place our button to its LEFT)
-     *  - YouTube's Subscribe / Subscribed button (fallback anchor: place our button to its RIGHT)
+     *  - YouTube's Subscribe / Subscribed button (preferred anchor: right edge -> red circle gap)
+     *  - YouTube's Like button (fallback anchor: left edge)
      */
     private fun findActionBarAnchor(
         root: AccessibilityNodeInfo,
@@ -292,7 +443,6 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Prefer right-of-Subscribe if both are found so it sits cleanly inside the red circle gap
         if (subscribeRect != null) {
             val x = (subscribeRect.right + gapPx).coerceIn(8, (screenW - btnSizePx - 8).coerceAtLeast(8))
             val y = subscribeRect.centerY() - (btnSizePx / 2)
@@ -315,7 +465,6 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(delayedRetryRunnable)
         handler.removeCallbacks(autoHideRunnable)
         isButtonVisible = false
-        consecutiveMissCount = 0
         lockedAnchorX = null
         lockedAnchorY = null
         overlayManager?.hide()
@@ -339,9 +488,8 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
         private const val YOUTUBE_PKG = ConnectedAppsPrefs.YOUTUBE_PACKAGE
         private const val EVAL_THROTTLE_MS = 700L
-        private const val AUTO_HIDE_MS = 10_000L
+        private const val AUTO_HIDE_MS = 20_000L
         private const val ANCHOR_DEADZONE_PX = 40
-        private const val MISS_HIDE_THRESHOLD = 6
         private const val SCROLL_HIDE_THRESHOLD_PX = 120
         private const val SCROLL_SHOW_THRESHOLD_PX = 60
         private const val MAX_SEARCH_DEPTH = 26

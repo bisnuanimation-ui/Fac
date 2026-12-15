@@ -20,7 +20,10 @@ import android.widget.Toast
  * On YouTube, can anchor right above the Like button when its bounds are available;
  * otherwise falls back gracefully to a clean stationary side position.
  */
-class FloatingButtonOverlayManager(private val context: Context) {
+class FloatingButtonOverlayManager(
+    private val context: Context,
+    private val onTapOverride: (() -> Unit)? = null
+) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
@@ -177,6 +180,10 @@ class FloatingButtonOverlayManager(private val context: Context) {
     }
 
     private fun handleButtonTap() {
+        if (onTapOverride != null) {
+            onTapOverride.invoke()
+            return
+        }
         val clipboardUrl = readClipboardUrl()
         if (VideoFormatFetcher.isValidWebUrl(clipboardUrl)) {
             val intent = Intent(context, ShareOverlayActivity::class.java).apply {
