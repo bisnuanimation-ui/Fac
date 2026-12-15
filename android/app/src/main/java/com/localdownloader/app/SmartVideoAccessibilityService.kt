@@ -1,6 +1,7 @@
 package com.localdownloader.app
 
 import android.accessibilityservice.AccessibilityService
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -10,11 +11,13 @@ import android.view.accessibility.AccessibilityNodeInfo
 /**
  * YouTube-only AccessibilityService with a zero-blink state machine.
  *
- * Shows the compact 28dp floating download button strictly to the LEFT of YouTube's
- * Like button (between Subscribe and Like). Hides immediately when:
- *  - Leaving YouTube
- *  - Scrolling down into comments / recommendations
- *  - Master or YouTube toggle is turned off
+ * Places the compact 28dp floating download button strictly in the gap between
+ * YouTube's Subscribe button and Like button:
+ *  1. Primary anchor: directly to the LEFT of the Like button.
+ *  2. Reliable fallback: directly to the RIGHT of the Subscribe/Subscribed button
+ *     (since YouTube's Litho UI sometimes omits Like's contentDescription).
+ *
+ * Hides immediately when leaving YouTube or scrolling down into comments/recommendations.
  */
 class SmartVideoAccessibilityService : AccessibilityService() {
 
@@ -24,10 +27,17 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     private var inYouTube: Boolean = false
     private var isScrolledDown: Boolean = false
     private var isButtonVisible: Boolean = false
+    private var autoHideDismissedForCurrentVideo: Boolean = false
     private var lastEvaluateAtMs: Long = 0L
     private var consecutiveMissCount: Int = 0
     private var lockedAnchorX: Int? = null
     private var lockedAnchorY: Int? = null
+
+    private val delayedRetryRunnable = Runnable { evaluateYouTube() }
+    private val autoHideRunnable = Runnable {
+        autoHideDismissedForCurrentVideo = true
+        hideImmediately()
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -77,8 +87,11 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 isScrolledDown = false
+                autoHideDismissedForCurrentVideo = false
                 consecutiveMissCount = 0
                 evaluateYouTube()
+                handler.removeCallbacks(delayedRetryRunnable)
+                handler.postDelayed(delayedRetryRunnable, 450L)
             }
 
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
@@ -108,11 +121,13 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             }
             deltaY < -SCROLL_SHOW_THRESHOLD_PX -> {
                 isScrolledDown = false
+                autoHideDismissedForCurrentVideo = false
                 consecutiveMissCount = 0
                 evaluateYouTube()
             }
             event.fromIndex == 0 && event.scrollY in 0..40 -> {
                 isScrolledDown = false
+                autoHideDismissedForCurrentVideo = false
                 consecutiveMissCount = 0
                 evaluateYouTube()
             }
@@ -124,30 +139,37 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             hideImmediately()
             return
         }
-        if (isScrolledDown) return
+        if (isScrolledDown || autoHideDismissedForCurrentVideo) return
 
         lastEvaluateAtMs = System.currentTimeMillis()
         val root = findYouTubeRoot() ?: return // Never hide on a transient null root frame
 
-        val likeRect = findYouTubeLikeButtonBounds(root)
-        if (likeRect != null) {
-            consecutiveMissCount = 0
-            val density = resources.displayMetrics.density
-            val btnSizePx = (32 * density).toInt()
-            val gapPx = (3 * density).toInt()
-            val newX = (likeRect.left - btnSizePx - gapPx).coerceAtLeast(8)
-            val newY = likeRect.centerY() - (btnSizePx / 2)
+        val density = resources.displayMetrics.density
+        val btnSizePx = (32 * density).toInt()
+        val gapPx = (4 * density).toInt()
+        val screenW = resources.displayMetrics.widthPixels
 
+        val anchor = findActionBarAnchor(root, btnSizePx, gapPx, screenW)
+        if (anchor != null) {
+            consecutiveMissCount = 0
+            val (newX, newY) = anchor
             val prevX = lockedAnchorX
             val prevY = lockedAnchorY
             val shouldMove = prevX == null || prevY == null ||
                 kotlin.math.abs(prevX - newX) > ANCHOR_DEADZONE_PX ||
                 kotlin.math.abs(prevY - newY) > ANCHOR_DEADZONE_PX
 
-            if (!isButtonVisible || shouldMove) {
+            if (!isButtonVisible) {
                 lockedAnchorX = newX
                 lockedAnchorY = newY
                 isButtonVisible = true
+                overlayManager?.show(YOUTUBE_PKG, newX, newY)
+                // Stay visible for 10 seconds, then hide automatically so viewer is undisturbed
+                handler.removeCallbacks(autoHideRunnable)
+                handler.postDelayed(autoHideRunnable, AUTO_HIDE_MS)
+            } else if (shouldMove) {
+                lockedAnchorX = newX
+                lockedAnchorY = newY
                 overlayManager?.show(YOUTUBE_PKG, newX, newY)
             }
         } else {
@@ -182,15 +204,23 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Bounded BFS lookup for YouTube's Like button bounds.
-     * Skips non-button metadata rows like "6.5K likes" and "dislike".
+     * Single-pass bounded BFS looking for both:
+     *  - YouTube's Like button (primary anchor: place our button to its LEFT)
+     *  - YouTube's Subscribe / Subscribed button (fallback anchor: place our button to its RIGHT)
      */
-    private fun findYouTubeLikeButtonBounds(root: AccessibilityNodeInfo): android.graphics.Rect? {
+    private fun findActionBarAnchor(
+        root: AccessibilityNodeInfo,
+        btnSizePx: Int,
+        gapPx: Int,
+        screenW: Int
+    ): Pair<Int, Int>? {
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         queue.add(root to 0)
         var visited = 0
         val screenH = resources.displayMetrics.heightPixels
-        val screenW = resources.displayMetrics.widthPixels
+
+        var likeRect: Rect? = null
+        var subscribeRect: Rect? = null
 
         while (queue.isNotEmpty() && visited < MAX_NODES_VISITED) {
             val (node, depth) = queue.removeFirst()
@@ -200,30 +230,55 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             val text = node.text?.toString()?.lowercase()?.trim().orEmpty()
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
             val isDislike = desc.contains("dislike") || viewId.contains("dislike")
-            val isMetadata = desc.contains("views") || text.contains("views") || desc.contains("ago")
+            val isMetadata = desc.contains("views") || text.contains("views") ||
+                desc.contains("ago") || desc.contains("subscribers") || text.contains("subscribers")
 
-            val isLikeNode = !isDislike && !isMetadata && (
-                desc.contains("like this video") ||
-                    desc.contains("i like this") ||
-                    desc.contains("unlike") ||
-                    desc == "like" ||
-                    desc.startsWith("like,") ||
-                    desc.startsWith("like ") ||
-                    viewId.contains("like_button") ||
-                    viewId.contains("segmented_like") ||
-                    viewId.contains("thumbs_up") ||
-                    (node.isClickable && text == "like")
-                )
+            if (!isMetadata && !isDislike && likeRect == null) {
+                val isLikeNode =
+                    desc.contains("like this video") ||
+                        desc.contains("i like this") ||
+                        desc.contains("unlike") ||
+                        desc == "like" ||
+                        desc.startsWith("like,") ||
+                        desc.startsWith("like ") ||
+                        viewId.contains("like_button") ||
+                        viewId.contains("segmented_like") ||
+                        viewId.contains("thumbs_up") ||
+                        text == "like"
 
-            if (isLikeNode) {
-                val rect = android.graphics.Rect()
-                node.getBoundsInScreen(rect)
-                val validSize = rect.width() in 24..(screenW / 2) && rect.height() in 24..220
-                val validPos = rect.top in 160..(screenH - 120) && rect.centerX() > (screenW / 5)
-                if (validSize && validPos) {
-                    return rect
+                if (isLikeNode) {
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    val validSize = rect.width() in 18..(screenW / 2) && rect.height() in 18..260
+                    val validPos = rect.top in 160..(screenH - 120) && rect.centerX() > (screenW / 5)
+                    if (validSize && validPos) {
+                        likeRect = rect
+                    }
                 }
             }
+
+            if (!isMetadata && subscribeRect == null) {
+                val isSubNode =
+                    text == "subscribe" ||
+                        text == "subscribed" ||
+                        desc == "subscribe" ||
+                        desc == "subscribed" ||
+                        desc.startsWith("subscribe to ") ||
+                        desc.startsWith("unsubscribe from ") ||
+                        viewId.contains("subscribe_button")
+
+                if (isSubNode) {
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    val validSize = rect.width() in 40..(screenW / 2) && rect.height() in 24..220
+                    val validPos = rect.top in 160..(screenH - 120) && rect.left < (screenW / 2)
+                    if (validSize && validPos) {
+                        subscribeRect = rect
+                    }
+                }
+            }
+
+            if (subscribeRect != null && likeRect != null) break
 
             if (depth >= MAX_SEARCH_DEPTH) continue
             val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
@@ -236,6 +291,18 @@ class SmartVideoAccessibilityService : AccessibilityService() {
                 queue.add(child to (depth + 1))
             }
         }
+
+        // Prefer right-of-Subscribe if both are found so it sits cleanly inside the red circle gap
+        if (subscribeRect != null) {
+            val x = (subscribeRect.right + gapPx).coerceIn(8, (screenW - btnSizePx - 8).coerceAtLeast(8))
+            val y = subscribeRect.centerY() - (btnSizePx / 2)
+            return x to y
+        }
+        if (likeRect != null) {
+            val x = (likeRect.left - btnSizePx - gapPx).coerceAtLeast(8)
+            val y = likeRect.centerY() - (btnSizePx / 2)
+            return x to y
+        }
         return null
     }
 
@@ -245,6 +312,8 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     }
 
     private fun hideImmediately() {
+        handler.removeCallbacks(delayedRetryRunnable)
+        handler.removeCallbacks(autoHideRunnable)
         isButtonVisible = false
         consecutiveMissCount = 0
         lockedAnchorX = null
@@ -270,12 +339,13 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
         private const val YOUTUBE_PKG = ConnectedAppsPrefs.YOUTUBE_PACKAGE
         private const val EVAL_THROTTLE_MS = 700L
+        private const val AUTO_HIDE_MS = 10_000L
         private const val ANCHOR_DEADZONE_PX = 40
         private const val MISS_HIDE_THRESHOLD = 6
         private const val SCROLL_HIDE_THRESHOLD_PX = 120
         private const val SCROLL_SHOW_THRESHOLD_PX = 60
-        private const val MAX_SEARCH_DEPTH = 18
+        private const val MAX_SEARCH_DEPTH = 26
         private const val MAX_CHILDREN_PER_NODE = 40
-        private const val MAX_NODES_VISITED = 1400
+        private const val MAX_NODES_VISITED = 2000
     }
 }
