@@ -57,14 +57,13 @@ class ShareOverlayActivity : AppCompatActivity() {
 
         val tvTitle = view.findViewById<TextView>(R.id.tvVideoTitle)
         val layoutLoading = view.findViewById<LinearLayout>(R.id.layoutSheetLoading)
-        val scrollFormats = view.findViewById<ScrollView>(R.id.scrollFormats)
-        val rgFormats = view.findViewById<RadioGroup>(R.id.rgFormats)
+        val layoutContent = view.findViewById<LinearLayout>(R.id.layoutSheetContent)
         val btnCancel = view.findViewById<MaterialButton>(R.id.btnSheetCancel)
         val btnStart = view.findViewById<MaterialButton>(R.id.btnStartDownload)
 
         tvTitle.text = url
         layoutLoading.visibility = View.VISIBLE
-        scrollFormats.visibility = View.GONE
+        layoutContent.visibility = View.GONE
         btnStart.isEnabled = false
         btnCancel.text = "Close"
 
@@ -88,62 +87,16 @@ class ShareOverlayActivity : AppCompatActivity() {
 
                 if (!dialog.isShowing || isFinishing) return@launch
 
-                val settings = RemoteConfigManager.current()
-                val options = if (settings.enableAudioTab) {
-                    metadata.options
-                } else {
-                    metadata.options.filter { !it.isAudio }.ifEmpty { metadata.options }
-                }
-
-                tvTitle.text = if (metadata.note != null) {
-                    "${metadata.title}\n${metadata.note}"
-                } else {
-                    metadata.title
-                }
-
-                layoutLoading.visibility = View.GONE
-                scrollFormats.visibility = View.VISIBLE
-                rgFormats.removeAllViews()
-
-                val defaultQualityTag = "${settings.defaultVideoQuality}p"
-                val defaultIndex = options
-                    .indexOfFirst { !it.isAudio && it.label.contains(defaultQualityTag) }
-                    .let { if (it >= 0) it else 0 }
-
-                var selectedOption = options[defaultIndex]
-
-                val maxScrollPx = (resources.displayMetrics.heightPixels * 0.45f).toInt()
-                scrollFormats.post {
-                    if (scrollFormats.height > maxScrollPx) {
-                        scrollFormats.layoutParams = scrollFormats.layoutParams.apply {
-                            height = maxScrollPx
-                        }
-                    }
-                }
-
-                options.forEachIndexed { index, option ->
-                    val sizeLabel = VideoFormatFetcher.formatBytes(option.sizeBytes)
-                    val fullLabel = if (sizeLabel != null) "${option.label} · $sizeLabel" else option.label
-                    val rb = RadioButton(this@ShareOverlayActivity).apply {
-                        id = View.generateViewId()
-                        text = fullLabel
-                        textSize = 15f
-                        setPadding(12, 18, 12, 18)
-                        setTextColor(ContextCompat.getColor(context, R.color.ink_primary))
-                        isChecked = index == defaultIndex
-                        tag = index
-                    }
-                    rgFormats.addView(rb)
-                }
-
-                rgFormats.setOnCheckedChangeListener { group: RadioGroup, checkedId: Int ->
-                    val checked = group.findViewById<RadioButton>(checkedId)
-                    val idx = checked?.tag as? Int ?: 0
-                    selectedOption = options.getOrElse(idx) { selectedOption }
-                }
+                val getSelectedOption = QualitySheetBinder.bind(
+                    context = this@ShareOverlayActivity,
+                    sheetView = view,
+                    metadata = metadata,
+                    settings = RemoteConfigManager.current()
+                )
 
                 btnStart.isEnabled = true
                 btnStart.setOnClickListener {
+                    val selectedOption = getSelectedOption()
                     val serviceIntent = Intent(this@ShareOverlayActivity, DownloadService::class.java).apply {
                         action = DownloadService.ACTION_START_DOWNLOAD
                         putExtra(DownloadService.EXTRA_URL, metadata.resolvedUrl)

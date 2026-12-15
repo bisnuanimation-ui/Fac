@@ -5,16 +5,20 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-import com.localdownloader.app.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 class DownloadService : Service() {
 
@@ -42,18 +46,31 @@ class DownloadService : Service() {
             val downloadIntent = Intent(context, DownloadService::class.java).apply {
                 action = ACTION_START_DOWNLOAD
                 putExtra(EXTRA_URL, url)
-                putExtra(EXTRA_FORMAT, "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best")
+                putExtra(
+                    EXTRA_FORMAT,
+                    "best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best"
+                )
                 putExtra(EXTRA_IS_AUDIO, false)
                 putExtra(EXTRA_EXT, "mp4")
                 putExtra(EXTRA_LABEL, "Video · HD (720p)")
             }
 
-            val downloadPendingIntent = PendingIntent.getService(
-                context,
-                url.hashCode(),
-                downloadIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            // Use getForegroundService on Android 8+ so tapping Download works even when the app is closed
+            val downloadPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
+                    context,
+                    url.hashCode(),
+                    downloadIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getService(
+                    context,
+                    url.hashCode(),
+                    downloadIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
 
             // Open transparent ShareOverlayActivity directly instead of full MainActivity
             val openIntent = Intent(context, ShareOverlayActivity::class.java).apply {
@@ -88,18 +105,25 @@ class DownloadService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeDownloads = AtomicInteger(0)
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action != ACTION_START_DOWNLOAD) {
-            stopSelf(startId)
+            if (activeDownloads.get() <= 0) {
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
 
         val url = intent.getStringExtra(EXTRA_URL).orEmpty()
         if (url.isBlank()) {
-            stopSelf(startId)
+            if (activeDownloads.get() <= 0) {
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
 
@@ -111,7 +135,7 @@ class DownloadService : Service() {
         val spec = VideoDownloadEngine.DownloadRequestSpec(
             url = url,
             formatSelector = intent.getStringExtra(EXTRA_FORMAT)
-                ?: "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best",
+                ?: "best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best",
             isAudio = isAudio,
             ext = ext,
             audioQuality = intent.getStringExtra(EXTRA_AUDIO_QUALITY)
@@ -126,13 +150,25 @@ class DownloadService : Service() {
             .setSmallIcon(R.drawable.ic_download_bubble)
             .setLargeIcon(logo)
             .setContentTitle("local downloader")
-            .setContentText("Starting download...")
+            .setContentText("Starting download in background...")
             .setProgress(100, 0, true)
             .setOngoing(true)
             .setSilent(true)
             .build()
 
-        startForeground(PROGRESS_NOTIF_ID, initialNotif)
+        // Explicit dataSync foreground type for Android 14+ background reliability
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                PROGRESS_NOTIF_ID,
+                initialNotif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(PROGRESS_NOTIF_ID, initialNotif)
+        }
+
+        acquireLocks()
+        activeDownloads.incrementAndGet()
 
         serviceScope.launch {
             try {
@@ -190,15 +226,73 @@ class DownloadService : Service() {
                     .build()
                 manager?.notify((System.currentTimeMillis() and 0xFFFF).toInt(), errNotif)
             } finally {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf(startId)
+                val remaining = activeDownloads.decrementAndGet()
+                if (remaining <= 0) {
+                    activeDownloads.set(0)
+                    releaseLocks()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
         }
 
-        return START_NOT_STICKY
+        // Redeliver intent if the OS kills the service mid-download
+        return START_REDELIVER_INTENT
+    }
+
+    private fun acquireLocks() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "localdownloader:download_wake_lock"
+                )?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld != true) {
+                // Max 30 minutes per active download session as a safety cap
+                wakeLock?.acquire(30L * 60L * 1000L)
+            }
+        } catch (_: Exception) {
+            // Ignore lock errors on restricted devices
+        }
+
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "localdownloader:download_wifi_lock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld != true) {
+                wifiLock?.acquire()
+            }
+        } catch (_: Exception) {
+            // Ignore lock errors
+        }
+    }
+
+    private fun releaseLocks() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
+        try {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        } catch (_: Exception) {
+        }
     }
 
     override fun onDestroy() {
+        releaseLocks()
         super.onDestroy()
         serviceScope.cancel()
     }

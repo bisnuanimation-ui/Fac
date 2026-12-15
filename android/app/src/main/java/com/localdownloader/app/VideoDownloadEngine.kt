@@ -21,10 +21,11 @@ object VideoDownloadEngine {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
     private val httpClient = OkHttpClient.Builder()
+        .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
         .followRedirects(true)
         .followSslRedirects(true)
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
     data class DownloadRequestSpec(
@@ -51,53 +52,53 @@ object VideoDownloadEngine {
 
         try {
             onProgress(4, "Preparing link...")
-            val resolvedUrl = VideoFormatFetcher.resolveRedirectUrl(spec.url)
+            val needsRedirectResolve = spec.url.contains("/share/", ignoreCase = true) ||
+                spec.url.contains("fb.watch", ignoreCase = true) ||
+                spec.url.contains("youtu.be", ignoreCase = true)
+            val resolvedUrl = if (needsRedirectResolve) {
+                VideoFormatFetcher.resolveRedirectUrl(spec.url)
+            } else {
+                spec.url
+            }
             val resolvedSpec = spec.copy(url = resolvedUrl)
 
             var downloadedFile: File? = null
             var lastError: String? = null
 
-            // 1. Primary: embedded yt-dlp engine on device IP
+            // 1. Primary: embedded yt-dlp engine on device IP (tuned for faster throughput)
             if (LocalDownloaderApp.ensureEngineReady(context)) {
                 val first = tryYtDlp(tempDir, resolvedSpec, resolvedSpec.formatSelector, onProgress)
                 downloadedFile = first.file
                 lastError = first.errorSummary
 
+                // Single smart fallback preferring progressive MP4 to avoid slow FFmpeg merging
                 if (downloadedFile == null && !resolvedSpec.isAudio) {
-                    onProgress(12, "Trying best available format...")
-                    val second = tryYtDlp(tempDir, resolvedSpec, "bestvideo+bestaudio/best", onProgress)
+                    onProgress(12, "Trying faster MP4 format...")
+                    val second = tryYtDlp(
+                        tempDir,
+                        resolvedSpec,
+                        "best[ext=mp4]/bestvideo+bestaudio/best",
+                        onProgress
+                    )
                     downloadedFile = second.file
                     if (!second.errorSummary.isNullOrBlank()) lastError = second.errorSummary
                 }
 
-                if (downloadedFile == null && !resolvedSpec.isAudio) {
-                    val third = tryYtDlp(tempDir, resolvedSpec, "best", onProgress)
-                    downloadedFile = third.file
-                    if (!third.errorSummary.isNullOrBlank()) lastError = third.errorSummary
-                }
-
+                // Facebook mobile fallback only when desktop/canonical attempt failed
                 if (downloadedFile == null && resolvedUrl.contains("facebook.com", ignoreCase = true)) {
-                    val canonicalFb = resolvedUrl
-                        .replace("://m.facebook.com", "://www.facebook.com")
-                        .replace("://mbasic.facebook.com", "://www.facebook.com")
-                        .replace("://web.facebook.com", "://www.facebook.com")
-                    if (canonicalFb != resolvedUrl) {
-                        val fourth = tryYtDlp(tempDir, resolvedSpec.copy(url = canonicalFb), "best", onProgress)
-                        downloadedFile = fourth.file
-                        if (!fourth.errorSummary.isNullOrBlank()) lastError = fourth.errorSummary
-                    }
-                    if (downloadedFile == null) {
-                        val mobileFb = canonicalFb.replace("://www.facebook.com", "://m.facebook.com")
-                        val fifth = tryYtDlp(
-                            tempDir,
-                            resolvedSpec.copy(url = mobileFb),
-                            "best",
-                            onProgress,
-                            userAgent = MOBILE_UA
-                        )
-                        downloadedFile = fifth.file
-                        if (!fifth.errorSummary.isNullOrBlank()) lastError = fifth.errorSummary
-                    }
+                    val mobileFb = resolvedUrl
+                        .replace("://www.facebook.com", "://m.facebook.com")
+                        .replace("://web.facebook.com", "://m.facebook.com")
+                        .replace("://mbasic.facebook.com", "://m.facebook.com")
+                    val fbRetry = tryYtDlp(
+                        tempDir,
+                        resolvedSpec.copy(url = mobileFb),
+                        "best",
+                        onProgress,
+                        userAgent = MOBILE_UA
+                    )
+                    downloadedFile = fbRetry.file
+                    if (!fbRetry.errorSummary.isNullOrBlank()) lastError = fbRetry.errorSummary
                 }
             } else {
                 lastError = "Download engine could not initialize."
@@ -148,6 +149,12 @@ object VideoDownloadEngine {
                 addOption("--no-warnings")
                 addOption("--no-check-certificates")
                 addOption("--geo-bypass")
+                addOption("--concurrent-fragments", "6")
+                addOption("--http-chunk-size", "10M")
+                addOption("--buffer-size", "16K")
+                addOption("--socket-timeout", "15")
+                addOption("--retries", "2")
+                addOption("--fragment-retries", "2")
                 addOption("--user-agent", userAgent)
                 referer?.let { addOption("--add-header", "Referer:$it") }
                 addOption("-f", selector)
@@ -326,7 +333,7 @@ object VideoDownloadEngine {
 
                 body.byteStream().use { input ->
                     FileOutputStream(outFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
+                        val buffer = ByteArray(64 * 1024)
                         var read: Int
                         var downloaded = 0L
                         while (input.read(buffer).also { read = it } != -1) {
