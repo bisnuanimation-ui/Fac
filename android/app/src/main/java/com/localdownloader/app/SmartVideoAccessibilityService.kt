@@ -1,0 +1,227 @@
+package com.localdownloader.app
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Context
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+
+/**
+ * Best-effort AccessibilityService that shows the small stationary floating download button
+ * ONLY when:
+ *  - The foreground app is enabled in ConnectedAppsPrefs
+ *  - A video/media context appears active
+ *  - The user has NOT scrolled down into comments/recommendations/feed
+ *
+ * Uses safe debouncing and lightweight node cue matching (no fragile hardcoded view indices).
+ */
+class SmartVideoAccessibilityService : AccessibilityService() {
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var overlayManager: FloatingButtonOverlayManager? = null
+
+    private var activePackage: String = ""
+    private var isScrolledDown: Boolean = false
+    private var lastEvaluateAtMs: Long = 0L
+
+    private val hideRunnable = Runnable { overlayManager?.hide() }
+    private val showRunnable = Runnable {
+        if (activePackage.isNotBlank() &&
+            ConnectedAppsPrefs.isFeatureEnabled(this) &&
+            ConnectedAppsPrefs.isPackageEnabled(this, activePackage) &&
+            !isScrolledDown
+        ) {
+            overlayManager?.show(activePackage)
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        overlayManager = FloatingButtonOverlayManager(applicationContext)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        event ?: return
+        val pkg = event.packageName?.toString().orEmpty()
+        if (pkg.isBlank() || pkg == packageName) {
+            if (pkg == packageName) {
+                scheduleHide(0L)
+            }
+            return
+        }
+
+        if (!ConnectedAppsPrefs.isFeatureEnabled(this)) {
+            scheduleHide(0L)
+            return
+        }
+
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (pkg != activePackage) {
+                    activePackage = pkg
+                    isScrolledDown = false
+                }
+                if (!ConnectedAppsPrefs.isPackageEnabled(this, activePackage)) {
+                    scheduleHide(0L)
+                    return
+                }
+                evaluateVideoContext(force = true)
+            }
+
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                if (!ConnectedAppsPrefs.isPackageEnabled(this, pkg)) return
+                activePackage = pkg
+                handleScrollEvent(event)
+            }
+
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (!ConnectedAppsPrefs.isPackageEnabled(this, pkg)) return
+                activePackage = pkg
+                val now = System.currentTimeMillis()
+                if (now - lastEvaluateAtMs >= CONTENT_EVAL_THROTTLE_MS) {
+                    evaluateVideoContext(force = false)
+                }
+            }
+        }
+    }
+
+    private fun handleScrollEvent(event: AccessibilityEvent) {
+        val deltaY = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            event.scrollDeltaY
+        } else {
+            0
+        }
+
+        when {
+            deltaY > SCROLL_HIDE_THRESHOLD_PX -> {
+                // User scrolled down toward comments / recommendations
+                isScrolledDown = true
+                scheduleHide(DEBOUNCE_HIDE_MS)
+            }
+            deltaY < -SCROLL_SHOW_THRESHOLD_PX -> {
+                // User scrolled back up toward video / action bar
+                isScrolledDown = false
+                evaluateVideoContext(force = true)
+            }
+            event.scrollY > SCROLL_ABSOLUTE_HIDE_PX -> {
+                isScrolledDown = true
+                scheduleHide(DEBOUNCE_HIDE_MS)
+            }
+            event.fromIndex == 0 && event.scrollY in 0..40 -> {
+                isScrolledDown = false
+                evaluateVideoContext(force = false)
+            }
+        }
+    }
+
+    private fun evaluateVideoContext(force: Boolean) {
+        if (!force && isScrolledDown) return
+        lastEvaluateAtMs = System.currentTimeMillis()
+
+        val root = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        }
+
+        val mediaActive = isAudioPlaying()
+        val hasVideoCue = root != null && containsVideoPlayerCue(root, maxDepth = 4)
+
+        if (hasVideoCue || (mediaActive && !isScrolledDown)) {
+            scheduleShow(DEBOUNCE_SHOW_MS)
+        } else {
+            scheduleHide(DEBOUNCE_HIDE_MS)
+        }
+    }
+
+    private fun isAudioPlaying(): Boolean {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.isMusicActive == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Lightweight best-effort DFS looking for common media/video player cues.
+     * Avoids fragile hardcoded view indices so minor UI updates won't crash or break detection.
+     */
+    private fun containsVideoPlayerCue(node: AccessibilityNodeInfo?, maxDepth: Int): Boolean {
+        if (node == null || maxDepth < 0) return false
+
+        val cls = node.className?.toString()?.lowercase().orEmpty()
+        val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+
+        val isCueMatch =
+            cls.contains("player") ||
+                cls.contains("videoview") ||
+                cls.contains("surfaceview") ||
+                viewId.contains("player") ||
+                viewId.contains("reel") ||
+                viewId.contains("shorts") ||
+                viewId.contains("seekbar") ||
+                viewId.contains("video_container") ||
+                desc.contains("pause video") ||
+                desc.contains("play video") ||
+                desc.contains("mute") ||
+                desc.contains("unmute") ||
+                desc.contains("full screen") ||
+                desc.contains("fullscreen")
+
+        if (isCueMatch) return true
+
+        val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
+        for (i in 0 until count) {
+            val child = try {
+                node.getChild(i)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val found = containsVideoPlayerCue(child, maxDepth - 1)
+            if (found) return true
+        }
+        return false
+    }
+
+    private fun scheduleShow(delayMs: Long) {
+        handler.removeCallbacks(hideRunnable)
+        handler.removeCallbacks(showRunnable)
+        handler.postDelayed(showRunnable, delayMs)
+    }
+
+    private fun scheduleHide(delayMs: Long) {
+        handler.removeCallbacks(showRunnable)
+        handler.removeCallbacks(hideRunnable)
+        if (delayMs <= 0L) {
+            overlayManager?.hide()
+        } else {
+            handler.postDelayed(hideRunnable, delayMs)
+        }
+    }
+
+    override fun onInterrupt() {
+        scheduleHide(0L)
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        overlayManager?.destroy()
+        overlayManager = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CONTENT_EVAL_THROTTLE_MS = 650L
+        private const val DEBOUNCE_SHOW_MS = 220L
+        private const val DEBOUNCE_HIDE_MS = 180L
+        private const val SCROLL_HIDE_THRESHOLD_PX = 60
+        private const val SCROLL_SHOW_THRESHOLD_PX = 40
+        private const val SCROLL_ABSOLUTE_HIDE_PX = 350
+        private const val MAX_CHILDREN_PER_NODE = 12
+    }
+}

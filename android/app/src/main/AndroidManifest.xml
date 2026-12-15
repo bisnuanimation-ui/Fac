@@ -97,6 +97,19 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Accessibility service for Connected Apps + Video-only floating download button -->
+        <service
+            android:name=".SmartVideoAccessibilityService"
+            android:exported="false"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
         <!-- FileProvider for safely launching Android Package Installer with downloaded APK -->
         <provider
             android:name="androidx.core.content.FileProvider"

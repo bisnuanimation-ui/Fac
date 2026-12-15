@@ -256,7 +256,142 @@ class MainActivity : AppCompatActivity() {
             renderInlineHistory()
         }
 
+        binding.btnConnectedApps.setOnClickListener {
+            showConnectedAppsSheet()
+        }
+
         attachBubbleSwitchListener()
+    }
+
+    private fun showConnectedAppsSheet() {
+        val dialog = BottomSheetDialog(this)
+        val density = resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val inkPrimary = ContextCompat.getColor(this, R.color.ink_primary)
+        val inkSecondary = ContextCompat.getColor(this, R.color.ink_secondary)
+        val dividerColor = ContextCompat.getColor(this, R.color.divider_subtle)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ContextCompat.getColor(context, R.color.bg_surface))
+            setPadding(pad, pad, pad, (24 * density).toInt())
+        }
+
+        val title = TextView(this).apply {
+            text = "Connected Apps"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(inkPrimary)
+        }
+        val subtitle = TextView(this).apply {
+            text = "Show a small floating download button only while a video is playing in enabled apps."
+            textSize = 13f
+            setTextColor(inkSecondary)
+            setPadding(0, (4 * density).toInt(), 0, (14 * density).toInt())
+        }
+        root.addView(title)
+        root.addView(subtitle)
+
+        val masterSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+            text = "Enable video-only floating button"
+            textSize = 14f
+            setTextColor(inkPrimary)
+            isChecked = ConnectedAppsPrefs.isFeatureEnabled(this@MainActivity)
+            setOnCheckedChangeListener { _, isChecked ->
+                ConnectedAppsPrefs.setFeatureEnabled(this@MainActivity, isChecked)
+            }
+        }
+        root.addView(masterSwitch)
+
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                1
+            ).apply {
+                topMargin = (8 * density).toInt()
+                bottomMargin = (8 * density).toInt()
+            }
+            setBackgroundColor(dividerColor)
+        })
+
+        for (app in ConnectedAppsPrefs.SUPPORTED_APPS) {
+            val sw = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+                text = app.displayName
+                textSize = 14f
+                setTextColor(inkPrimary)
+                isChecked = ConnectedAppsPrefs.isPackageEnabled(this@MainActivity, app.packageName)
+                setOnCheckedChangeListener { _, isChecked ->
+                    ConnectedAppsPrefs.setPackageEnabled(this@MainActivity, app.packageName, isChecked)
+                }
+            }
+            root.addView(sw)
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (14 * density).toInt()
+            }
+        }
+
+        val btnOverlay = MaterialButton(
+            this,
+            null,
+            com.google.android.material.R.attr.materialButtonOutlinedStyle
+        ).apply {
+            text = "Overlay perm"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(inkPrimary)
+            cornerRadius = (10 * density).toInt()
+            layoutParams = LinearLayout.LayoutParams(0, (44 * density).toInt(), 1f).apply {
+                marginEnd = (6 * density).toInt()
+            }
+            setOnClickListener {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    overlayPermissionLauncher.launch(intent)
+                }
+            }
+        }
+
+        val btnAccessibility = MaterialButton(this).apply {
+            text = "Accessibility"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(context, R.color.bg_surface))
+            backgroundTintList = android.content.res.ColorStateList.valueOf(inkPrimary)
+            cornerRadius = (10 * density).toInt()
+            layoutParams = LinearLayout.LayoutParams(0, (44 * density).toInt(), 1f).apply {
+                marginStart = (6 * density).toInt()
+            }
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Enable 'local downloader' in Accessibility settings.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, "Could not open Accessibility settings.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        btnRow.addView(btnOverlay)
+        btnRow.addView(btnAccessibility)
+        root.addView(btnRow)
+
+        val scroll = ScrollView(this).apply { addView(root) }
+        dialog.setContentView(scroll)
+        dialog.show()
     }
 
     private fun selectTab(tab: SectionTab) {

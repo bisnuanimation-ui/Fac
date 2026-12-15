@@ -9,4 +9,5 @@
     <string name="toggle_bubble">Floating bubble</string>
     <string name="channel_downloads">Downloads</string>
     <string name="channel_overlay">Floating bubble</string>
+    <string name="accessibility_service_desc">Detects when a video is playing in your selected Connected Apps so local downloader can show a small floating download button.</string>
 </resources>
