@@ -116,9 +116,13 @@ class MainActivity : AppCompatActivity() {
             }
             LocalDownloaderApp.ensureEngineReady(applicationContext)
             try {
-                YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
+                YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.NIGHTLY)
             } catch (_: Exception) {
-                // Offline or already latest
+                try {
+                    YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
+                } catch (_: Exception) {
+                    // Offline or already latest
+                }
             }
         }
     }

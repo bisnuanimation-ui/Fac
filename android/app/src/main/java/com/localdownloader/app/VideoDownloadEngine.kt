@@ -20,6 +20,9 @@ object VideoDownloadEngine {
     private const val MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
+    @Volatile
+    private var ytdlpForceUpdated = false
+
     private val httpClient = OkHttpClient.Builder()
         .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
         .followRedirects(true)
@@ -95,8 +98,33 @@ object VideoDownloadEngine {
                     if (!second.errorSummary.isNullOrBlank()) lastError = second.errorSummary
                 }
 
-                // Facebook mobile fallback only when desktop/canonical attempt failed
-                if (downloadedFile == null && resolvedUrl.contains("facebook.com", ignoreCase = true)) {
+                // If Facebook returns "Cannot parse data", update bundled yt-dlp to latest NIGHTLY once and retry
+                val isFb = resolvedUrl.contains("facebook.com", ignoreCase = true) ||
+                    resolvedUrl.contains("fb.watch", ignoreCase = true)
+                val parseBroken = lastError?.contains("cannot parse data", ignoreCase = true) == true
+                if (downloadedFile == null && isFb && parseBroken && !ytdlpForceUpdated) {
+                    ytdlpForceUpdated = true
+                    onProgress(15, "Updating extractor...")
+                    try {
+                        YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.NIGHTLY)
+                    } catch (_: Exception) {
+                        try {
+                            YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    val updatedRetry = tryYtDlp(
+                        tempDir,
+                        resolvedSpec,
+                        "best[ext=mp4]/bestvideo+bestaudio/best",
+                        onProgress
+                    )
+                    downloadedFile = updatedRetry.file
+                    if (!updatedRetry.errorSummary.isNullOrBlank()) lastError = updatedRetry.errorSummary
+                }
+
+                // Facebook mobile & embed plugin fallbacks
+                if (downloadedFile == null && isFb) {
                     val mobileFb = resolvedUrl
                         .replace("://www.facebook.com", "://m.facebook.com")
                         .replace("://web.facebook.com", "://m.facebook.com")
@@ -110,6 +138,20 @@ object VideoDownloadEngine {
                     )
                     downloadedFile = fbRetry.file
                     if (!fbRetry.errorSummary.isNullOrBlank()) lastError = fbRetry.errorSummary
+
+                    if (downloadedFile == null) {
+                        val encoded = java.net.URLEncoder.encode(resolvedUrl, "UTF-8")
+                        val embedUrl = "https://www.facebook.com/plugins/video.php?href=$encoded&show_text=false"
+                        val embedRetry = tryYtDlp(
+                            tempDir,
+                            resolvedSpec.copy(url = embedUrl),
+                            "best",
+                            onProgress,
+                            userAgent = VideoFormatFetcher.DESKTOP_UA
+                        )
+                        downloadedFile = embedRetry.file
+                        if (!embedRetry.errorSummary.isNullOrBlank()) lastError = embedRetry.errorSummary
+                    }
                 }
             } else {
                 lastError = LocalDownloaderApp.lastInitError?.takeIf { it.isNotBlank() }
@@ -205,14 +247,29 @@ object VideoDownloadEngine {
         val candidateUrls = mutableListOf<String>()
         var pageTitle = "local_downloader_${System.currentTimeMillis()}"
 
-        val html = fetchPageHtml(url, VideoFormatFetcher.DESKTOP_UA)
-            ?: fetchPageHtml(url, MOBILE_UA)
-            ?: return AttemptResult(null, "Could not open page.")
+        val htmlSources = mutableListOf<String>()
+        fetchPageHtml(url, VideoFormatFetcher.DESKTOP_UA)?.let { htmlSources.add(it) }
+        fetchPageHtml(url, MOBILE_UA)?.let { htmlSources.add(it) }
 
-        Regex("""property=["']og:title["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.get(1)?.let {
-                pageTitle = decodeEntities(it).take(60)
+        if (url.contains("facebook.com", ignoreCase = true) || url.contains("fb.watch", ignoreCase = true)) {
+            val mobileUrl = url
+                .replace("://www.facebook.com", "://m.facebook.com")
+                .replace("://web.facebook.com", "://m.facebook.com")
+            if (mobileUrl != url) {
+                fetchPageHtml(mobileUrl, MOBILE_UA)?.let { htmlSources.add(it) }
             }
+            val encoded = try { java.net.URLEncoder.encode(url, "UTF-8") } catch (_: Exception) { "" }
+            if (encoded.isNotBlank()) {
+                fetchPageHtml(
+                    "https://www.facebook.com/plugins/video.php?href=$encoded&show_text=false",
+                    VideoFormatFetcher.DESKTOP_UA
+                )?.let { htmlSources.add(it) }
+            }
+        }
+
+        if (htmlSources.isEmpty()) {
+            return AttemptResult(null, "Could not open page.")
+        }
 
         if (url.substringBefore('?').endsWith(".mp4", ignoreCase = true) ||
             url.substringBefore('?').endsWith(".webm", ignoreCase = true)
@@ -229,6 +286,7 @@ object VideoDownloadEngine {
             Regex("""\\?"playable_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
             Regex("""\\?"sd_src_no_ratelimit\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
             Regex("""\\?"sd_src\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"progressive_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
             Regex("""\\?"downloadAddr\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
             Regex("""\\?"playAddr\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
             Regex("""\\?"video_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
@@ -238,20 +296,35 @@ object VideoDownloadEngine {
             Regex("""<video[^>]*src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         )
 
-        for (pattern in patterns) {
-            pattern.findAll(html).forEach { match ->
-                val cleaned = unescapeUrl(match.groupValues[1])
-                if (cleaned.startsWith("http") && !cleaned.contains(".m3u8") && !candidateUrls.contains(cleaned)) {
-                    candidateUrls.add(cleaned)
+        var html = ""
+        for (rawHtml in htmlSources) {
+            html = rawHtml
+            val normalizedHtml = rawHtml
+                .replace("\\u003C", "<", ignoreCase = true)
+                .replace("\\u003E", ">", ignoreCase = true)
+
+            Regex("""property=["']og:title["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(rawHtml)?.groupValues?.get(1)?.let {
+                    if (pageTitle.startsWith("local_downloader_")) {
+                        pageTitle = decodeEntities(it).take(60)
+                    }
+                }
+
+            for (pattern in patterns) {
+                pattern.findAll(normalizedHtml).forEach { match ->
+                    val cleaned = unescapeUrl(match.groupValues[1])
+                    if (cleaned.startsWith("http") && !cleaned.contains(".m3u8") && !candidateUrls.contains(cleaned)) {
+                        candidateUrls.add(cleaned)
+                    }
                 }
             }
-        }
 
-        Regex(""""video_versions"\s*:\s*\[([^\]]+)\]""").findAll(html).forEach { blockMatch ->
-            Regex(""""url"\s*:\s*"([^"]+)"""").find(blockMatch.groupValues[1])?.let { urlMatch ->
-                val cleaned = unescapeUrl(urlMatch.groupValues[1])
-                if (cleaned.startsWith("http") && !cleaned.contains(".m3u8") && !candidateUrls.contains(cleaned)) {
-                    candidateUrls.add(cleaned)
+            Regex(""""video_versions"\s*:\s*\[([^\]]+)\]""").findAll(normalizedHtml).forEach { blockMatch ->
+                Regex(""""url"\s*:\s*"([^"]+)"""").find(blockMatch.groupValues[1])?.let { urlMatch ->
+                    val cleaned = unescapeUrl(urlMatch.groupValues[1])
+                    if (cleaned.startsWith("http") && !cleaned.contains(".m3u8") && !candidateUrls.contains(cleaned)) {
+                        candidateUrls.add(cleaned)
+                    }
                 }
             }
         }
