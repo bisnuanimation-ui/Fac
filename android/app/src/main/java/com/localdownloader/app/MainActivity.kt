@@ -50,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private var remoteSettings: RemoteSettings = RemoteSettings()
     private var activeBottomSheet: BottomSheetDialog? = null
     private var currentTab: SectionTab = SectionTab.DOWNLOADER
+    private var pendingUpdateInfo: UpdateInfo? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -83,6 +84,20 @@ class MainActivity : AppCompatActivity() {
             AppUpdateManager.checkForUpdates(applicationContext) { info ->
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
+                        pendingUpdateInfo = info
+                        binding.tvUpdateBannerTitle.text = "New version (${info.versionLabel})"
+                        binding.cardUpdateBanner.visibility = View.VISIBLE
+                        binding.btnBannerUpdate.setOnClickListener {
+                            pendingUpdateInfo?.let { target ->
+                                AppUpdateManager.startUpdateDownload(applicationContext, target)
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Downloading update...",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+
                         AlertDialog.Builder(this@MainActivity)
                             .setTitle("Update available (${info.versionLabel})")
                             .setMessage("A new version of local downloader is ready. Download and install it now?")
