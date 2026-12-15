@@ -9,7 +9,8 @@ data class ConnectedAppEntry(
 )
 
 /**
- * SharedPreferences store for Connected Apps toggles used by SmartVideoAccessibilityService.
+ * SharedPreferences store for the YouTube-only floating download button
+ * used by SmartVideoAccessibilityService.
  */
 object ConnectedAppsPrefs {
 
@@ -17,13 +18,10 @@ object ConnectedAppsPrefs {
     private const val KEY_PREFIX = "enabled_pkg_"
     private const val KEY_FEATURE_ENABLED = "smart_video_button_enabled"
 
+    const val YOUTUBE_PACKAGE = "com.google.android.youtube"
+
     val SUPPORTED_APPS: List<ConnectedAppEntry> = listOf(
-        ConnectedAppEntry("com.google.android.youtube", "YouTube", defaultEnabled = true),
-        ConnectedAppEntry("com.facebook.katana", "Facebook", defaultEnabled = true),
-        ConnectedAppEntry("com.facebook.lite", "Facebook Lite", defaultEnabled = true),
-        ConnectedAppEntry("com.zhiliaoapp.musically", "TikTok", defaultEnabled = true),
-        ConnectedAppEntry("com.ss.android.ugc.trill", "TikTok (Asia)", defaultEnabled = true),
-        ConnectedAppEntry("com.instagram.android", "Instagram", defaultEnabled = true)
+        ConnectedAppEntry(YOUTUBE_PACKAGE, "YouTube", defaultEnabled = true)
     )
 
     private fun prefs(context: Context) =
@@ -38,12 +36,12 @@ object ConnectedAppsPrefs {
     }
 
     fun isPackageEnabled(context: Context, packageName: String?): Boolean {
-        if (packageName.isNullOrBlank()) return false
-        val entry = SUPPORTED_APPS.firstOrNull { it.packageName == packageName } ?: return false
-        return prefs(context).getBoolean(KEY_PREFIX + packageName, entry.defaultEnabled)
+        if (packageName != YOUTUBE_PACKAGE) return false
+        return prefs(context).getBoolean(KEY_PREFIX + YOUTUBE_PACKAGE, true)
     }
 
     fun setPackageEnabled(context: Context, packageName: String, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_PREFIX + packageName, enabled).apply()
+        if (packageName != YOUTUBE_PACKAGE) return
+        prefs(context).edit().putBoolean(KEY_PREFIX + YOUTUBE_PACKAGE, enabled).apply()
     }
 }

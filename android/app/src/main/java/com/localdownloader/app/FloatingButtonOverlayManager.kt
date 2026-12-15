@@ -62,7 +62,7 @@ class FloatingButtonOverlayManager(private val context: Context) {
                 val gravityChanged = params.gravity != targetGravity
                 val dx = kotlin.math.abs(params.x - targetX)
                 val dy = kotlin.math.abs(params.y - targetY)
-                if (gravityChanged || dx > 16 || dy > 16) {
+                if (gravityChanged || dx > 40 || dy > 40) {
                     params.gravity = targetGravity
                     params.x = targetX
                     params.y = targetY
