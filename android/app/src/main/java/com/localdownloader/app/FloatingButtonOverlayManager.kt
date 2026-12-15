@@ -40,7 +40,7 @@ class FloatingButtonOverlayManager(private val context: Context) {
             val density = context.resources.displayMetrics.density
             val screenW = context.resources.displayMetrics.widthPixels
             val screenH = context.resources.displayMetrics.heightPixels
-            val btnSizePx = (42 * density).toInt()
+            val btnSizePx = (36 * density).toInt()
 
             val targetGravity: Int
             val targetX: Int
@@ -59,8 +59,10 @@ class FloatingButtonOverlayManager(private val context: Context) {
             val existing = overlayView
             if (isShowing && existing != null && layoutParams != null && existing.isAttachedToWindow) {
                 val params = layoutParams!!
-                val moved = params.gravity != targetGravity || params.x != targetX || params.y != targetY
-                if (moved) {
+                val gravityChanged = params.gravity != targetGravity
+                val dx = kotlin.math.abs(params.x - targetX)
+                val dy = kotlin.math.abs(params.y - targetY)
+                if (gravityChanged || dx > 16 || dy > 16) {
                     params.gravity = targetGravity
                     params.x = targetX
                     params.y = targetY
@@ -70,7 +72,9 @@ class FloatingButtonOverlayManager(private val context: Context) {
                         // Ignore layout race
                     }
                 }
-                existing.visibility = View.VISIBLE
+                if (existing.visibility != View.VISIBLE) {
+                    existing.visibility = View.VISIBLE
+                }
                 return@post
             } else if (existing != null) {
                 try {

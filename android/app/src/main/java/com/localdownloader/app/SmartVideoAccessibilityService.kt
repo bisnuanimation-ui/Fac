@@ -28,14 +28,20 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     private var lastEvaluateAtMs: Long = 0L
     private var pendingAnchorX: Int? = null
     private var pendingAnchorY: Int? = null
+    private var consecutiveMissCount: Int = 0
+    private var isButtonLogicalVisible: Boolean = false
 
-    private val hideRunnable = Runnable { overlayManager?.hide() }
+    private val hideRunnable = Runnable {
+        isButtonLogicalVisible = false
+        overlayManager?.hide()
+    }
     private val showRunnable = Runnable {
         if (activePackage.isNotBlank() &&
             ConnectedAppsPrefs.isFeatureEnabled(this) &&
             ConnectedAppsPrefs.isPackageEnabled(this, activePackage) &&
             !isScrolledDown
         ) {
+            isButtonLogicalVisible = true
             overlayManager?.show(activePackage, pendingAnchorX, pendingAnchorY)
         }
     }
@@ -108,6 +114,9 @@ class SmartVideoAccessibilityService : AccessibilityService() {
                 if (pkg != activePackage) {
                     activePackage = pkg
                     isScrolledDown = false
+                    pendingAnchorX = null
+                    pendingAnchorY = null
+                    consecutiveMissCount = 0
                 }
                 if (!ConnectedAppsPrefs.isPackageEnabled(this, activePackage)) {
                     stopHeartbeat()
@@ -175,47 +184,63 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     }
 
     private fun evaluateVideoContext(force: Boolean) {
-        if (!force && isScrolledDown) return
+        if (!force && isScrolledDown && activePackage != YOUTUBE_PKG) return
         lastEvaluateAtMs = System.currentTimeMillis()
 
         val root = findActiveAppRoot()
 
-        if (root == null && force && ConnectedAppsPrefs.isPackageEnabled(this, activePackage)) {
-            // HiOS/XOS/MIUI often return null rootInActiveWindow for ~300ms during activity transition
-            handler.postDelayed({ evaluateVideoContext(force = false) }, 450L)
+        if (root == null) {
+            // Transient null root during YouTube animation/buffering — do NOT hide/blink!
+            if (force && ConnectedAppsPrefs.isPackageEnabled(this, activePackage)) {
+                handler.postDelayed({ evaluateVideoContext(force = false) }, 450L)
+            }
             return
         }
 
-        val likeRect = if (activePackage == YOUTUBE_PKG && root != null) {
+        val isYouTube = activePackage == YOUTUBE_PKG
+        val likeRect = if (isYouTube) {
             findYouTubeLikeButtonBounds(root)
         } else {
             null
         }
 
-        // If YouTube's Like button is visibly on screen, user is at the player/action bar
-        if (likeRect != null) {
-            isScrolledDown = false
-        }
-
-        val mediaActive = isAudioPlaying()
-        val hasVideoCue = likeRect != null || (root != null && containsVideoPlayerCue(root))
-
-        if (hasVideoCue || (mediaActive && !isScrolledDown)) {
+        if (isYouTube) {
+            // Strictly show ONLY when YouTube's Like button is visibly on screen.
+            // When user scrolls down into comments/recommendations (likeRect == null),
+            // hide cleanly instead of popping up over video thumbnails.
             if (likeRect != null) {
+                isScrolledDown = false
+                consecutiveMissCount = 0
                 val density = resources.displayMetrics.density
-                val btnSizePx = (42 * density).toInt()
+                val btnSizePx = (36 * density).toInt()
                 val gapPx = (8 * density).toInt()
                 pendingAnchorX = likeRect.centerX() - (btnSizePx / 2)
                 pendingAnchorY = likeRect.top - btnSizePx - gapPx
+                scheduleShow(if (isButtonLogicalVisible) 0L else DEBOUNCE_SHOW_MS)
             } else {
-                pendingAnchorX = null
-                pendingAnchorY = null
+                consecutiveMissCount++
+                if (isScrolledDown || consecutiveMissCount >= 2) {
+                    scheduleHide(0L)
+                }
             }
-            scheduleShow(DEBOUNCE_SHOW_MS)
-        } else {
+            return
+        }
+
+        val mediaActive = isAudioPlaying()
+        val hasVideoCue = containsVideoPlayerCue(root)
+
+        if (hasVideoCue || (mediaActive && !isScrolledDown)) {
+            consecutiveMissCount = 0
             pendingAnchorX = null
             pendingAnchorY = null
-            scheduleHide(DEBOUNCE_HIDE_MS)
+            scheduleShow(if (isButtonLogicalVisible) 0L else DEBOUNCE_SHOW_MS)
+        } else {
+            consecutiveMissCount++
+            if (consecutiveMissCount >= MISS_HIDE_THRESHOLD) {
+                pendingAnchorX = null
+                pendingAnchorY = null
+                scheduleHide(DEBOUNCE_HIDE_MS)
+            }
         }
     }
 
@@ -240,30 +265,36 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
     /**
      * Best-effort bounded BFS lookup for YouTube's Like button bounds so we can float the
-     * download button directly above it without getting trapped deep in an unrelated branch.
+     * download button directly above it. Rejects non-button text rows like "5K likes".
      */
     private fun findYouTubeLikeButtonBounds(root: AccessibilityNodeInfo): android.graphics.Rect? {
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         queue.add(root to 0)
         var visited = 0
         val screenH = resources.displayMetrics.heightPixels
+        val screenW = resources.displayMetrics.widthPixels
 
         while (queue.isNotEmpty() && visited < MAX_NODES_VISITED) {
             val (node, depth) = queue.removeFirst()
             visited++
 
-            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-            val text = node.text?.toString()?.lowercase().orEmpty()
-            val isLikeNode =
+            val desc = node.contentDescription?.toString()?.lowercase()?.trim().orEmpty()
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val isDislike = desc.contains("dislike") || viewId.contains("dislike")
+            val isLikeNode = !isDislike && (
                 desc.contains("like this video") ||
                     desc == "like" ||
-                    desc.startsWith("like ") ||
-                    text == "like"
+                    (desc.startsWith("like ") && !desc.contains("likes")) ||
+                    viewId.contains("like_button") ||
+                    viewId.contains("segmented_like")
+                )
 
             if (isLikeNode) {
                 val rect = android.graphics.Rect()
                 node.getBoundsInScreen(rect)
-                if (rect.width() > 0 && rect.height() > 0 && rect.top in 120..(screenH - 60)) {
+                val validSize = rect.width() in 24..(screenW / 2) && rect.height() in 24..220
+                val validPos = rect.top in 160..(screenH - 120) && rect.centerX() > (screenW / 5)
+                if (validSize && validPos) {
                     return rect
                 }
             }
@@ -354,6 +385,17 @@ class SmartVideoAccessibilityService : AccessibilityService() {
 
     private fun scheduleShow(delayMs: Long) {
         handler.removeCallbacks(hideRunnable)
+        if (delayMs <= 0L) {
+            if (activePackage.isNotBlank() &&
+                ConnectedAppsPrefs.isFeatureEnabled(this) &&
+                ConnectedAppsPrefs.isPackageEnabled(this, activePackage) &&
+                !isScrolledDown
+            ) {
+                isButtonLogicalVisible = true
+                overlayManager?.show(activePackage, pendingAnchorX, pendingAnchorY)
+            }
+            return
+        }
         handler.removeCallbacks(showRunnable)
         handler.postDelayed(showRunnable, delayMs)
     }
@@ -362,6 +404,10 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(showRunnable)
         handler.removeCallbacks(hideRunnable)
         if (delayMs <= 0L) {
+            isButtonLogicalVisible = false
+            pendingAnchorX = null
+            pendingAnchorY = null
+            consecutiveMissCount = 0
             overlayManager?.hide()
         } else {
             handler.postDelayed(hideRunnable, delayMs)
@@ -387,11 +433,12 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         var isServiceConnected: Boolean = false
 
         private const val YOUTUBE_PKG = "com.google.android.youtube"
-        private const val CONTENT_EVAL_THROTTLE_MS = 500L
-        private const val HEARTBEAT_INTERVAL_MS = 1500L
-        private const val DEBOUNCE_SHOW_MS = 180L
-        private const val DEBOUNCE_HIDE_MS = 220L
-        private const val SCROLL_HIDE_THRESHOLD_PX = 120
+        private const val CONTENT_EVAL_THROTTLE_MS = 650L
+        private const val HEARTBEAT_INTERVAL_MS = 1800L
+        private const val DEBOUNCE_SHOW_MS = 160L
+        private const val DEBOUNCE_HIDE_MS = 1200L
+        private const val MISS_HIDE_THRESHOLD = 3
+        private const val SCROLL_HIDE_THRESHOLD_PX = 140
         private const val SCROLL_SHOW_THRESHOLD_PX = 60
         private const val SCROLL_ABSOLUTE_HIDE_PX = 500
         private const val MAX_SEARCH_DEPTH = 16

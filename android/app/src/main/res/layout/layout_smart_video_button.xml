@@ -6,16 +6,17 @@
 
     <FrameLayout
         android:id="@+id/cardSmartDownloadBtn"
-        android:layout_width="38dp"
-        android:layout_height="38dp"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:alpha="0.88"
         android:background="@drawable/bg_floating_download_btn"
         android:clickable="true"
-        android:elevation="6dp"
+        android:elevation="4dp"
         android:focusable="true">
 
         <ImageView
-            android:layout_width="18dp"
-            android:layout_height="18dp"
+            android:layout_width="15dp"
+            android:layout_height="15dp"
             android:layout_gravity="center"
             android:contentDescription="Quick download"
             android:src="@drawable/ic_download_bubble" />
