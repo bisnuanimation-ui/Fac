@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -39,7 +40,7 @@ class FloatingButtonOverlayManager(private val context: Context) {
             val density = context.resources.displayMetrics.density
             val screenW = context.resources.displayMetrics.widthPixels
             val screenH = context.resources.displayMetrics.heightPixels
-            val btnSizePx = (36 * density).toInt()
+            val btnSizePx = (42 * density).toInt()
 
             val targetGravity: Int
             val targetX: Int
@@ -55,7 +56,8 @@ class FloatingButtonOverlayManager(private val context: Context) {
                 targetY = (40 * density).toInt()
             }
 
-            if (isShowing && overlayView != null && layoutParams != null) {
+            val existing = overlayView
+            if (isShowing && existing != null && layoutParams != null && existing.isAttachedToWindow) {
                 val params = layoutParams!!
                 val moved = params.gravity != targetGravity || params.x != targetX || params.y != targetY
                 if (moved) {
@@ -63,13 +65,21 @@ class FloatingButtonOverlayManager(private val context: Context) {
                     params.x = targetX
                     params.y = targetY
                     try {
-                        windowManager?.updateViewLayout(overlayView, params)
+                        windowManager?.updateViewLayout(existing, params)
                     } catch (_: Exception) {
                         // Ignore layout race
                     }
                 }
-                overlayView?.visibility = View.VISIBLE
+                existing.visibility = View.VISIBLE
                 return@post
+            } else if (existing != null) {
+                try {
+                    windowManager?.removeView(existing)
+                } catch (_: Exception) {
+                }
+                overlayView = null
+                layoutParams = null
+                isShowing = false
             }
 
             try {
@@ -110,8 +120,8 @@ class FloatingButtonOverlayManager(private val context: Context) {
                         windowManager?.addView(view, params)
                         addedParams = params
                         break
-                    } catch (_: Exception) {
-                        // Try next fallback overlay type
+                    } catch (e: Exception) {
+                        Log.w("FloatingBtn", "addView failed for type=$overlayType: ${e.message}")
                     }
                 }
 
@@ -120,11 +130,13 @@ class FloatingButtonOverlayManager(private val context: Context) {
                     layoutParams = addedParams
                     isShowing = true
                 } else {
+                    Log.w("FloatingBtn", "All overlay types failed for pkg=$sourcePackage")
                     overlayView = null
                     layoutParams = null
                     isShowing = false
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("FloatingBtn", "Failed to inflate/show overlay: ${e.message}")
                 overlayView = null
                 layoutParams = null
                 isShowing = false
