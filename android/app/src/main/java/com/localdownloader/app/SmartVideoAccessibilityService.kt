@@ -13,21 +13,19 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 
 /**
- * YouTube-only AccessibilityService:
- *  - Shows the compact 28dp floating download button strictly in the gap between
- *    YouTube's Subscribe button and Like button.
+ * YouTube & Facebook AccessibilityService (TikTok intentionally excluded):
+ *  - YouTube: compact floating button strictly in the Subscribe-right / Like-left gap (unchanged).
+ *  - Facebook Reels: compact floating button anchored next to the bottom-right three-dot (...)
+ *    menu / sound button; tapping opens three-dot (or Share) -> Copy link -> ShareOverlayActivity.
  *  - Stays solidly visible for 20 full seconds (NO blinking, NO early miss-hide!).
- *  - Hides early ONLY when leaving YouTube or scrolling down into comments/recommendations.
- *  - Tapping the button grabs the current YouTube video link (via clipboard or automatic
- *    Share -> Copy link) and opens ShareOverlayActivity directly to pick video resolution
- *    and start downloading immediately.
+ *  - Re-appears automatically when scrolling to a new video/Reel.
  */
 class SmartVideoAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var overlayManager: FloatingButtonOverlayManager? = null
 
-    private var inYouTube: Boolean = false
+    private var activeAppPkg: String? = null
     private var isScrolledDown: Boolean = false
     private var isButtonVisible: Boolean = false
     private var autoHideDismissedForCurrentVideo: Boolean = false
@@ -36,7 +34,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     private var lockedAnchorX: Int? = null
     private var lockedAnchorY: Int? = null
 
-    private val delayedRetryRunnable = Runnable { evaluateYouTube() }
+    private val delayedRetryRunnable = Runnable { evaluateActiveApp() }
     private val autoHideRunnable = Runnable {
         autoHideDismissedForCurrentVideo = true
         hideImmediately()
@@ -50,9 +48,9 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         }
         try {
             val currentPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
-            if (currentPkg == YOUTUBE_PKG && isAllowed()) {
-                inYouTube = true
-                evaluateYouTube()
+            if (isSupportedPackage(currentPkg) && isAllowed(currentPkg)) {
+                activeAppPkg = currentPkg
+                evaluateActiveApp()
             }
         } catch (_: Exception) {
         }
@@ -72,9 +70,9 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Strictly YouTube only — ignore transient GMS/WebView/ad helper windows,
-        // and only hide when the actual active foreground window has left YouTube.
-        if (pkg != YOUTUBE_PKG) {
+        // Strictly YouTube & Facebook only (TikTok excluded) — ignore transient GMS/WebView/ad helper windows,
+        // and only hide when the actual active foreground window has left both supported apps.
+        if (!isSupportedPackage(pkg)) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isCapturingLink) {
                 val isHelperWindow =
                     pkg.contains("gms", ignoreCase = true) ||
@@ -88,8 +86,8 @@ class SmartVideoAccessibilityService : AccessibilityService() {
                 } catch (_: Exception) {
                     null
                 }
-                if (realActivePkg != null && realActivePkg != YOUTUBE_PKG) {
-                    inYouTube = false
+                if (realActivePkg != null && !isSupportedPackage(realActivePkg)) {
+                    activeAppPkg = null
                     isScrolledDown = false
                     hideImmediately()
                 }
@@ -97,19 +95,24 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (!isAllowed()) {
-            hideImmediately()
+        if (!isAllowed(pkg)) {
+            if (activeAppPkg == pkg) hideImmediately()
             return
         }
 
-        inYouTube = true
+        if (activeAppPkg != pkg) {
+            activeAppPkg = pkg
+            isScrolledDown = false
+            autoHideDismissedForCurrentVideo = false
+            hideImmediately()
+        }
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 if (isCapturingLink) return
                 isScrolledDown = false
                 autoHideDismissedForCurrentVideo = false
-                evaluateYouTube()
+                evaluateActiveApp()
                 handler.removeCallbacks(delayedRetryRunnable)
                 handler.postDelayed(delayedRetryRunnable, 450L)
             }
@@ -123,24 +126,39 @@ class SmartVideoAccessibilityService : AccessibilityService() {
                 if (isCapturingLink) return
                 val now = System.currentTimeMillis()
                 if (now - lastEvaluateAtMs >= EVAL_THROTTLE_MS) {
-                    evaluateYouTube()
+                    evaluateActiveApp()
                 }
             }
         }
     }
 
     private fun handleScrollEvent(event: AccessibilityEvent) {
+        val pkg = activeAppPkg ?: return
         val deltaY = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) event.scrollDeltaY else 0
         val deltaX = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) event.scrollDeltaX else 0
 
         // Ignore horizontal carousels / action-bar chip scrolls
         if (deltaX != 0 && kotlin.math.abs(deltaX) > kotlin.math.abs(deltaY)) return
 
+        // Facebook Reels: swiping to a new Reel resets the 20s timer so the button appears again
+        if (isFacebookPackage(pkg)) {
+            if (kotlin.math.abs(deltaY) > FB_REEL_SWIPE_THRESHOLD_PX) {
+                isScrolledDown = false
+                autoHideDismissedForCurrentVideo = false
+                isButtonVisible = false
+                handler.removeCallbacks(autoHideRunnable)
+                handler.removeCallbacks(delayedRetryRunnable)
+                handler.postDelayed(delayedRetryRunnable, 350L)
+            }
+            return
+        }
+
+        // YouTube scroll handling (100% unchanged)
         when {
             deltaY > SCROLL_HIDE_THRESHOLD_PX -> {
                 // Verify the Subscribe/Like row actually scrolled off screen before hiding
                 // so auto-scrolling comment previews or ads inside YouTube never cause blinking!
-                val root = findYouTubeRoot() ?: return
+                val root = findAppRoot(YOUTUBE_PKG) ?: return
                 val density = resources.displayMetrics.density
                 val anchor = findActionBarAnchor(
                     root,
@@ -156,18 +174,19 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             deltaY < -SCROLL_SHOW_THRESHOLD_PX -> {
                 isScrolledDown = false
                 autoHideDismissedForCurrentVideo = false
-                evaluateYouTube()
+                evaluateActiveApp()
             }
             event.fromIndex == 0 && event.scrollY in 0..40 -> {
                 isScrolledDown = false
                 autoHideDismissedForCurrentVideo = false
-                evaluateYouTube()
+                evaluateActiveApp()
             }
         }
     }
 
-    private fun evaluateYouTube() {
-        if (!inYouTube || !isAllowed()) {
+    private fun evaluateActiveApp() {
+        val pkg = activeAppPkg
+        if (pkg == null || !isAllowed(pkg)) {
             hideImmediately()
             return
         }
@@ -176,21 +195,25 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         // Once the button is already visible, KEEP IT ROCK-SOLID for the full 20 seconds!
         // Never hide early on a missed accessibility frame (that caused blinking).
         lastEvaluateAtMs = System.currentTimeMillis()
-        val root = findYouTubeRoot() ?: return
+        val root = findAppRoot(pkg) ?: return
 
         val density = resources.displayMetrics.density
         val btnSizePx = (32 * density).toInt()
         val gapPx = (4 * density).toInt()
         val screenW = resources.displayMetrics.widthPixels
 
-        val anchor = findActionBarAnchor(root, btnSizePx, gapPx, screenW) ?: return
+        val anchor = if (isFacebookPackage(pkg)) {
+            findFacebookAnchor(root, btnSizePx, gapPx, screenW)
+        } else {
+            findActionBarAnchor(root, btnSizePx, gapPx, screenW)
+        } ?: return
         val (newX, newY) = anchor
 
         if (!isButtonVisible) {
             lockedAnchorX = newX
             lockedAnchorY = newY
             isButtonVisible = true
-            overlayManager?.show(YOUTUBE_PKG, newX, newY)
+            overlayManager?.show(pkg, newX, newY)
             // Stay solidly visible for 20 full seconds, then hide automatically
             handler.removeCallbacks(autoHideRunnable)
             handler.postDelayed(autoHideRunnable, AUTO_HIDE_MS)
@@ -203,52 +226,60 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             ) {
                 lockedAnchorX = newX
                 lockedAnchorY = newY
-                overlayManager?.show(YOUTUBE_PKG, newX, newY)
+                overlayManager?.show(pkg, newX, newY)
             }
         }
     }
 
     /**
-     * One-tap flow: tries clipboard YouTube URL first; otherwise automatically clicks
-     * YouTube's Share -> Copy link and launches ShareOverlayActivity immediately so the
-     * user can pick a video resolution and start downloading right away.
+     * One-tap flow:
+     *  - YouTube: tries clipboard YT URL first, else Share -> Copy link (unchanged).
+     *  - Facebook: tries clipboard FB URL first, else Three-dot (...) menu -> Copy link
+     *    (matching user's screen recording), with Share -> Copy link fallback.
      */
     private fun onFloatingButtonTapped() {
+        val pkg = activeAppPkg ?: YOUTUBE_PKG
+        val isFb = isFacebookPackage(pkg)
         val existingUrl = readClipboardUrl()
-        if (isYouTubeUrl(existingUrl)) {
+        if ((!isFb && isYouTubeUrl(existingUrl)) || (isFb && isFacebookUrl(existingUrl))) {
             openResolutionSheet(existingUrl)
             return
         }
 
-        val root = findYouTubeRoot()
-        val shareNode = root?.let { findShareButton(it) }
-        if (shareNode == null) {
+        val root = findAppRoot(pkg)
+        val triggerNode = if (isFb) {
+            root?.let { findFacebookMoreButton(it) ?: findShareButton(it) }
+        } else {
+            root?.let { findShareButton(it) }
+        }
+
+        if (triggerNode == null) {
             Toast.makeText(
                 this,
-                "Tap Share → Copy link or Share → local downloader.",
+                if (isFb) "Tap ⋮ or Share → Copy link." else "Tap Share → Copy link or Share → local downloader.",
                 Toast.LENGTH_SHORT
             ).show()
             return
         }
 
         isCapturingLink = true
-        val clickedShare = shareNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        if (!clickedShare) {
+        val clickedTrigger = triggerNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (!clickedTrigger) {
             isCapturingLink = false
             Toast.makeText(
                 this,
-                "Tap Share → local downloader to pick resolution.",
+                if (isFb) "Tap ⋮ → Copy link to download." else "Tap Share → local downloader to pick resolution.",
                 Toast.LENGTH_SHORT
             ).show()
             return
         }
 
-        // Wait briefly for YouTube's share sheet to open, tap "Copy link", then launch sheet
-        handler.postDelayed({ attemptCopyLinkFromShareSheet(attemptsLeft = 4) }, 380L)
+        // Wait briefly for the menu/share sheet to open, tap "Copy link", then launch sheet
+        handler.postDelayed({ attemptCopyLinkFromShareSheet(pkg = pkg, attemptsLeft = 5) }, 380L)
     }
 
-    private fun attemptCopyLinkFromShareSheet(attemptsLeft: Int) {
-        val root = findYouTubeRoot()
+    private fun attemptCopyLinkFromShareSheet(pkg: String, attemptsLeft: Int) {
+        val root = findAppRoot(pkg)
         val copyNode = root?.let { findCopyLinkNode(it) }
         if (copyNode != null && copyNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             handler.postDelayed({
@@ -261,7 +292,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         }
 
         if (attemptsLeft > 1) {
-            handler.postDelayed({ attemptCopyLinkFromShareSheet(attemptsLeft - 1) }, 260L)
+            handler.postDelayed({ attemptCopyLinkFromShareSheet(pkg = pkg, attemptsLeft = attemptsLeft - 1) }, 260L)
         } else {
             isCapturingLink = false
             Toast.makeText(
@@ -309,10 +340,17 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             (url.contains("youtube.com", ignoreCase = true) || url.contains("youtu.be", ignoreCase = true))
     }
 
-    private fun findYouTubeRoot(): AccessibilityNodeInfo? {
+    private fun isFacebookUrl(url: String): Boolean {
+        return VideoFormatFetcher.isValidWebUrl(url) &&
+            (url.contains("facebook.com", ignoreCase = true) ||
+                url.contains("fb.watch", ignoreCase = true) ||
+                url.contains("fb.com", ignoreCase = true))
+    }
+
+    private fun findAppRoot(targetPkg: String): AccessibilityNodeInfo? {
         try {
             val active = rootInActiveWindow
-            if (active != null && active.packageName?.toString() == YOUTUBE_PKG) {
+            if (active != null && active.packageName?.toString() == targetPkg) {
                 return active
             }
         } catch (_: Exception) {
@@ -321,7 +359,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             val list = windows ?: return null
             for (win in list) {
                 val r = win.root ?: continue
-                if (r.packageName?.toString() == YOUTUBE_PKG) return r
+                if (r.packageName?.toString() == targetPkg) return r
             }
             null
         } catch (_: Exception) {
@@ -483,9 +521,157 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun isAllowed(): Boolean {
+    /**
+     * Facebook Reels anchor:
+     *  1. Preferred: bottom-right three-dot (...) / More options button (places button to its left).
+     *  2. Fallback: bottom-right Mute/Unmute/Sound button.
+     *  3. Fallback: right-side Share button.
+     */
+    private fun findFacebookAnchor(
+        root: AccessibilityNodeInfo,
+        btnSizePx: Int,
+        gapPx: Int,
+        screenW: Int
+    ): Pair<Int, Int>? {
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        queue.add(root to 0)
+        var visited = 0
+        val screenH = resources.displayMetrics.heightPixels
+
+        var moreRect: Rect? = null
+        var soundRect: Rect? = null
+        var shareRect: Rect? = null
+
+        while (queue.isNotEmpty() && visited < MAX_NODES_VISITED) {
+            val (node, depth) = queue.removeFirst()
+            visited++
+
+            val desc = node.contentDescription?.toString()?.lowercase()?.trim().orEmpty()
+            val text = node.text?.toString()?.lowercase()?.trim().orEmpty()
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+
+            if (moreRect == null) {
+                val isMore =
+                    desc.contains("more options") ||
+                        desc.contains("more actions") ||
+                        desc == "more" ||
+                        desc == "menu" ||
+                        text == "more" ||
+                        viewId.contains("more_options") ||
+                        viewId.contains("overflow") ||
+                        viewId.contains("menu_button")
+                if (isMore) {
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    val validSize = rect.width() in 20..220 && rect.height() in 20..220
+                    val validPos = rect.centerX() > (screenW * 0.65f) && rect.top in (screenH * 0.45f).toInt()..(screenH - 40)
+                    if (validSize && validPos) {
+                        moreRect = rect
+                    }
+                }
+            }
+
+            if (soundRect == null) {
+                val isSound =
+                    desc.contains("mute") ||
+                        desc.contains("unmute") ||
+                        desc.contains("sound") ||
+                        desc.contains("volume") ||
+                        viewId.contains("mute") ||
+                        viewId.contains("audio_toggle")
+                if (isSound) {
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    val validSize = rect.width() in 20..220 && rect.height() in 20..220
+                    val validPos = rect.centerX() > (screenW * 0.65f) && rect.top in (screenH * 0.50f).toInt()..(screenH - 40)
+                    if (validSize && validPos) {
+                        soundRect = rect
+                    }
+                }
+            }
+
+            if (shareRect == null) {
+                val isShare =
+                    desc == "share" ||
+                        desc.startsWith("share ") ||
+                        viewId.contains("share_button")
+                if (isShare) {
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    val validSize = rect.width() in 20..260 && rect.height() in 20..260
+                    val validPos = rect.centerX() > (screenW * 0.65f) && rect.top in (screenH * 0.35f).toInt()..(screenH - 80)
+                    if (validSize && validPos) {
+                        shareRect = rect
+                    }
+                }
+            }
+
+            if (moreRect != null && soundRect != null) break
+
+            if (depth >= MAX_SEARCH_DEPTH) continue
+            val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
+            for (i in 0 until count) {
+                val child = try { node.getChild(i) } catch (_: Exception) { null } ?: continue
+                queue.add(child to (depth + 1))
+            }
+        }
+
+        val target = moreRect ?: soundRect ?: shareRect ?: return null
+        val x = (target.left - btnSizePx - gapPx).coerceIn(8, (screenW - btnSizePx - 8).coerceAtLeast(8))
+        val y = (target.centerY() - (btnSizePx / 2)).coerceIn(80, (screenH - btnSizePx - 60).coerceAtLeast(80))
+        return x to y
+    }
+
+    private fun findFacebookMoreButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        queue.add(root to 0)
+        var visited = 0
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        while (queue.isNotEmpty() && visited < MAX_NODES_VISITED) {
+            val (node, depth) = queue.removeFirst()
+            visited++
+            val desc = node.contentDescription?.toString()?.lowercase()?.trim().orEmpty()
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val isMore =
+                desc.contains("more options") ||
+                    desc.contains("more actions") ||
+                    desc == "more" ||
+                    desc == "menu" ||
+                    viewId.contains("more_options") ||
+                    viewId.contains("overflow")
+            if (isMore) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.centerX() > (screenW * 0.65f) && rect.top > (screenH * 0.45f)) {
+                    var current: AccessibilityNodeInfo? = node
+                    while (current != null && !current.isClickable) {
+                        current = current.parent
+                    }
+                    return current ?: node
+                }
+            }
+            if (depth >= MAX_SEARCH_DEPTH) continue
+            val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
+            for (i in 0 until count) {
+                val child = try { node.getChild(i) } catch (_: Exception) { null } ?: continue
+                queue.add(child to (depth + 1))
+            }
+        }
+        return null
+    }
+
+    private fun isSupportedPackage(pkg: String): Boolean {
+        return pkg == YOUTUBE_PKG || isFacebookPackage(pkg)
+    }
+
+    private fun isFacebookPackage(pkg: String): Boolean {
+        return pkg == FACEBOOK_PKG || pkg == FACEBOOK_LITE_PKG
+    }
+
+    private fun isAllowed(pkg: String): Boolean {
         return ConnectedAppsPrefs.isFeatureEnabled(this) &&
-            ConnectedAppsPrefs.isPackageEnabled(this, YOUTUBE_PKG)
+            ConnectedAppsPrefs.isPackageEnabled(this, pkg)
     }
 
     private fun hideImmediately() {
@@ -514,11 +700,14 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         var isServiceConnected: Boolean = false
 
         private const val YOUTUBE_PKG = ConnectedAppsPrefs.YOUTUBE_PACKAGE
+        private const val FACEBOOK_PKG = ConnectedAppsPrefs.FACEBOOK_PACKAGE
+        private const val FACEBOOK_LITE_PKG = ConnectedAppsPrefs.FACEBOOK_LITE_PACKAGE
         private const val EVAL_THROTTLE_MS = 700L
         private const val AUTO_HIDE_MS = 20_000L
         private const val ANCHOR_DEADZONE_PX = 40
         private const val SCROLL_HIDE_THRESHOLD_PX = 240
         private const val SCROLL_SHOW_THRESHOLD_PX = 60
+        private const val FB_REEL_SWIPE_THRESHOLD_PX = 180
         private const val MAX_SEARCH_DEPTH = 26
         private const val MAX_CHILDREN_PER_NODE = 40
         private const val MAX_NODES_VISITED = 2000

@@ -50,6 +50,7 @@ object VideoFormatFetcher {
             rawUrl.contains("fb.watch", ignoreCase = true) ||
             rawUrl.contains("vm.tiktok.com", ignoreCase = true) ||
             rawUrl.contains("vt.tiktok.com", ignoreCase = true) ||
+            rawUrl.contains("pin.it", ignoreCase = true) ||
             rawUrl.contains("youtu.be", ignoreCase = true)
 
         if (!isShortOrShare) return rawUrl

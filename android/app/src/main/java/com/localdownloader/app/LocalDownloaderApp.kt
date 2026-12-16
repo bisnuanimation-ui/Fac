@@ -13,6 +13,7 @@ class LocalDownloaderApp : Application() {
 
     companion object {
         const val DOWNLOAD_CHANNEL_ID = "local_downloader_channel"
+        const val UPDATES_CHANNEL_ID = "local_downloader_updates_channel"
 
         @Volatile
         private var ytdlInitialized = false
@@ -82,7 +83,9 @@ class LocalDownloaderApp : Application() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+
+            val downloadChannel = NotificationChannel(
                 DOWNLOAD_CHANNEL_ID,
                 getString(R.string.channel_downloads),
                 NotificationManager.IMPORTANCE_LOW
@@ -91,8 +94,18 @@ class LocalDownloaderApp : Application() {
                 enableVibration(false)
                 enableLights(false)
             }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(channel)
+            manager.createNotificationChannel(downloadChannel)
+
+            val updatesChannel = NotificationChannel(
+                UPDATES_CHANNEL_ID,
+                "App Updates",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts when a new version of local downloader is available"
+                enableVibration(true)
+                enableLights(true)
+            }
+            manager.createNotificationChannel(updatesChannel)
         }
     }
 }

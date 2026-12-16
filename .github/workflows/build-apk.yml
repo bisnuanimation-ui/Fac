@@ -40,15 +40,11 @@ jobs:
         working-directory: android
         run: rm -rf app/src/main/java/com/linkdrop
 
-      - name: Compute APK version (minimum 15)
+      - name: Compute APK version (always increasing above 15)
         id: version
         run: |
           RUN_NUM=${{ github.run_number }}
-          if [ "$RUN_NUM" -lt 15 ]; then
-            CODE=15
-          else
-            CODE=$RUN_NUM
-          fi
+          CODE=$((RUN_NUM + 15))
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "name=1.0.$CODE" >> "$GITHUB_OUTPUT"
 

@@ -87,7 +87,7 @@ class ShareOverlayActivity : AppCompatActivity() {
         // If user enabled "Auto-download with saved quality", skip the sheet completely
         // and stay right inside YouTube!
         if (DownloadPrefs.isAutoDownloadEnabled(this)) {
-            val savedOption = DownloadPrefs.formatOptionFor(DownloadPrefs.getDefaultQuality(this))
+            val savedOption = DownloadPrefs.formatOptionFor(this, DownloadPrefs.getDefaultQuality(this))
             startDownloadService(url, savedOption)
             closeBackToSource()
             return
@@ -183,8 +183,9 @@ class ShareOverlayActivity : AppCompatActivity() {
                 }
 
                 val savedDefault = DownloadPrefs.getDefaultQuality(this@ShareOverlayActivity)
-                val settingsWithSaved = if (savedDefault != DownloadPrefs.QUALITY_AUDIO_MP3) {
-                    RemoteConfigManager.current().copy(defaultVideoQuality = savedDefault)
+                val resolvedHeight = DownloadPrefs.resolveHeight(this@ShareOverlayActivity, savedDefault)
+                val settingsWithSaved = if (resolvedHeight > 0) {
+                    RemoteConfigManager.current().copy(defaultVideoQuality = resolvedHeight)
                 } else {
                     RemoteConfigManager.current()
                 }

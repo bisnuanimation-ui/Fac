@@ -70,11 +70,18 @@ object VideoDownloadEngine {
                 spec.url.contains("fb.watch", ignoreCase = true) ||
                 spec.url.contains("youtu.be", ignoreCase = true) ||
                 spec.url.contains("vm.tiktok.com", ignoreCase = true) ||
-                spec.url.contains("vt.tiktok.com", ignoreCase = true)
+                spec.url.contains("vt.tiktok.com", ignoreCase = true) ||
+                spec.url.contains("pin.it", ignoreCase = true)
             val resolvedUrl = if (needsRedirectResolve) {
                 VideoFormatFetcher.resolveRedirectUrl(spec.url)
             } else {
                 spec.url
+            }
+
+            if (resolvedUrl.contains("pinterest.com/signup", ignoreCase = true) ||
+                resolvedUrl.contains("auth_gate=1", ignoreCase = true)
+            ) {
+                throw IllegalStateException("Paste a Pinterest video pin link (pin.it/... or pinterest.com/pin/...), not the signup page.")
             }
             val resolvedSpec = spec.copy(url = resolvedUrl)
 
@@ -271,6 +278,7 @@ object VideoDownloadEngine {
             val isYouTube = lowerUrl.contains("youtube.com") || lowerUrl.contains("youtu.be")
             val isTikTok = lowerUrl.contains("tiktok.com")
             val isInstagram = lowerUrl.contains("instagram.com")
+            val isPinterest = lowerUrl.contains("pinterest.") || lowerUrl.contains("pin.it")
 
             val referer = try {
                 val u = java.net.URI(spec.url)
@@ -305,13 +313,13 @@ object VideoDownloadEngine {
                     )
                 }
 
-                // Let yt-dlp use its native default client headers for YouTube, TikTok, and Instagram.
+                // Let yt-dlp use its native default client headers for YouTube, TikTok, Instagram, and Pinterest.
                 // Only pass explicit youtube:player_client when running fallback retries.
                 if (isYouTube) {
                     if (!extraYouTubeClients.isNullOrBlank()) {
                         addOption("--extractor-args", "youtube:player_client=$extraYouTubeClients")
                     }
-                } else if (!isTikTok && !isInstagram) {
+                } else if (!isTikTok && !isInstagram && !isPinterest) {
                     addOption("--user-agent", userAgent ?: VideoFormatFetcher.DESKTOP_UA)
                     referer?.let { addOption("--add-header", "Referer:$it") }
                 }
@@ -364,6 +372,8 @@ object VideoDownloadEngine {
             Regex("""\\?"downloadAddr\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
             Regex("""\\?"playAddr\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
             Regex("""\\?"video_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
+            Regex("""\\?"contentUrl\\?"\s*:\s*\\?"(https?:[^"\\]+\.mp4[^"\\]*)\\?"""", RegexOption.IGNORE_CASE),
+            Regex("""(https?://v[0-9]*\.pinimg\.com/videos/[^"'\s\\]+\.mp4)""", RegexOption.IGNORE_CASE),
             Regex("""<BaseURL>([^<]+\.mp4[^<]*)</BaseURL>""", RegexOption.IGNORE_CASE),
             Regex("""property=["']og:video:secure_url["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
             Regex("""property=["']og:video["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
