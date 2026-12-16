@@ -51,6 +51,8 @@ class MainActivity : AppCompatActivity() {
     private var activeBottomSheet: BottomSheetDialog? = null
     private var currentTab: SectionTab = SectionTab.DOWNLOADER
     private var pendingUpdateInfo: UpdateInfo? = null
+    private var lastUpdateCheckMs: Long = 0L
+    private var shownUpdateDialogVersion: Long = 0L
     private var refreshConnectedAppsPermissions: (() -> Unit)? = null
     private var testOverlayManager: FloatingButtonOverlayManager? = null
 
@@ -78,40 +80,8 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
 
         // Check for app updates and keep embedded yt-dlp engine updated
+        checkAppUpdates(throttled = false)
         lifecycleScope.launch(Dispatchers.IO) {
-            AppUpdateManager.checkForUpdates(applicationContext) { info ->
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        pendingUpdateInfo = info
-                        binding.tvUpdateBannerTitle.text = "New version (${info.versionLabel})"
-                        binding.cardUpdateBanner.visibility = View.VISIBLE
-                        binding.btnBannerUpdate.setOnClickListener {
-                            pendingUpdateInfo?.let { target ->
-                                AppUpdateManager.startUpdateDownload(applicationContext, target)
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Downloading update...",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-
-                        AlertDialog.Builder(this@MainActivity)
-                            .setTitle("Update available (${info.versionLabel})")
-                            .setMessage("A new version of local downloader is ready. Download and install it now?")
-                            .setPositiveButton("Update Now") { _, _ ->
-                                AppUpdateManager.startUpdateDownload(applicationContext, info)
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Downloading update...",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                            .setNegativeButton("Later", null)
-                            .show()
-                    }
-                }
-            }
             LocalDownloaderApp.ensureEngineReady(applicationContext)
             try {
                 YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.NIGHTLY)
@@ -122,6 +92,46 @@ class MainActivity : AppCompatActivity() {
                     // Offline or already latest
                 }
             }
+        }
+    }
+
+    private fun checkAppUpdates(throttled: Boolean) {
+        val now = System.currentTimeMillis()
+        if (throttled && now - lastUpdateCheckMs < 10 * 60 * 1000L) return
+        lastUpdateCheckMs = now
+        lifecycleScope.launch(Dispatchers.IO) {
+            AppUpdateManager.checkForUpdates(applicationContext) { info ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        showUpdatePrompt(info)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showUpdatePrompt(info: UpdateInfo) {
+        pendingUpdateInfo = info
+        binding.tvUpdateBannerTitle.text = "New version (${info.versionLabel})"
+        binding.cardUpdateBanner.visibility = View.VISIBLE
+        binding.btnBannerUpdate.setOnClickListener {
+            pendingUpdateInfo?.let { target ->
+                AppUpdateManager.startUpdateDownload(applicationContext, target)
+                Toast.makeText(this@MainActivity, "Downloading update...", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        if (shownUpdateDialogVersion != info.versionCode) {
+            shownUpdateDialogVersion = info.versionCode
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Update available (${info.versionLabel})")
+                .setMessage("A new version of local downloader is ready. Download and install it now?")
+                .setPositiveButton("Update Now") { _, _ ->
+                    AppUpdateManager.startUpdateDownload(applicationContext, info)
+                    Toast.makeText(this@MainActivity, "Downloading update...", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Later", null)
+                .show()
         }
     }
 
@@ -138,6 +148,9 @@ class MainActivity : AppCompatActivity() {
         }
         renderInlineHistory()
         refreshConnectedAppsPermissions?.invoke()
+        if (pendingUpdateInfo == null) {
+            checkAppUpdates(throttled = true)
+        }
     }
 
     override fun onPause() {
