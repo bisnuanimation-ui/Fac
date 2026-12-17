@@ -8,6 +8,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Clipboard,
   Disc3,
   Download,
   Eraser,
@@ -21,9 +22,11 @@ import {
   History,
   Image as ImageIcon,
   Info,
+  Link2,
   ListVideo,
   Loader2,
   Lock,
+  LogOut,
   Maximize2,
   Minimize2,
   Moon,
@@ -445,11 +448,29 @@ export default function App() {
   const [persistGranted, setPersistGranted] = useState<boolean | null>(null);
 
   // Main Navigation State (No Search UI per requirement)
-  const [bottomTab, setBottomTab] = useState<'video' | 'music' | 'vault' | 'me'>('video');
+  const [bottomTab, setBottomTab] = useState<'video' | 'music' | 'download' | 'vault' | 'me'>('video');
   const [videoSubTab, setVideoSubTab] = useState<'video' | 'folder' | 'playlist'>('video');
   const [musicSubTab, setMusicSubTab] = useState<'all' | 'playlist' | 'folder' | 'album'>('all');
   const [selectedFolderFilter, setSelectedFolderFilter] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(false);
+
+  // Download Link Paste Tab State
+  const [downloadUrlInput, setDownloadUrlInput] = useState('');
+  const [downloadFetching, setDownloadFetching] = useState(false);
+  const [downloadFetchError, setDownloadFetchError] = useState<string | null>(null);
+  const [downloadProcessResult, setDownloadProcessResult] = useState<{
+    title: string;
+    thumbnail: string | null;
+    sourceHost: string;
+    pageUrl: string;
+    options: Array<{
+      url: string;
+      format: string;
+      label: string;
+      sizeBytes?: number;
+      audioUrl?: string;
+    }>;
+  } | null>(null);
 
   // Media Library, Recycle Bin, Favorites, Resume Positions
   const [items, setItems] = useState<LocalMediaItem[]>([]);
@@ -482,6 +503,7 @@ export default function App() {
   // Playback & Full PLAYit Player Controls State
   const [currentIndex, setCurrentIndex] = useState<number>(-1);
   const [playerExpanded, setPlayerExpanded] = useState(false);
+  const [playerControlsVisible, setPlayerControlsVisible] = useState(true);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -701,9 +723,11 @@ export default function App() {
 
       if (openPlayer && !target.isAudioOnly) {
         setScreenOffMode(false);
+        setPlayerControlsVisible(true);
         setPlayerExpanded(true);
       } else if (target.isAudioOnly) {
         setScreenOffMode(true);
+        setPlayerControlsVisible(true);
       }
 
       setRecentIds((prev) => {
@@ -1029,6 +1053,111 @@ export default function App() {
     setActionMenuItemId(null);
     showToast(`Hidden "${item.title}" inside Secret Vault.`);
     if (vaultUnlocked) void refreshVault();
+  }
+
+  function handlePhoneLogout() {
+    try {
+      window.localStorage.removeItem(SIGNED_PHONE_KEY);
+    } catch {
+      // Ignore
+    }
+    videoRef.current?.pause();
+    setPlayerExpanded(false);
+    setIsFullscreen(false);
+    setSettingsModalOpen(false);
+    setDownloadsModalOpen(false);
+    setHistoryModalOpen(false);
+    setRecycleModalOpen(false);
+    setHelpModalOpen(false);
+    setAdminPanelOpen(false);
+    setSignedPhone(null);
+    setPhoneInput('');
+    showToast('Logged out. Sign in with any mobile number.');
+  }
+
+  async function handleFetchDownloadUrl(explicitUrl?: string) {
+    const raw = (explicitUrl ?? downloadUrlInput).trim();
+    const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
+    const cleanUrl = urlMatch ? urlMatch[0].replace(/[),.;]+$/, '') : raw;
+    if (!cleanUrl || (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://'))) {
+      setDownloadFetchError('Please paste a valid video link starting with https:// or http://');
+      return;
+    }
+
+    setDownloadUrlInput(cleanUrl);
+    setDownloadFetching(true);
+    setDownloadFetchError(null);
+    setDownloadProcessResult(null);
+
+    try {
+      const resp = await fetch('/api/process', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({url: cleanUrl}),
+      });
+      const data = (await resp.json()) as {
+        error?: string;
+        title?: string;
+        thumbnail?: string | null;
+        sourceHost?: string;
+        options?: Array<{url: string; format: string; label: string; sizeBytes?: number; audioUrl?: string}>;
+      };
+      if (!resp.ok || !data.options || data.options.length === 0) {
+        setDownloadFetchError(data.error || 'Could not extract a downloadable video from this link.');
+        return;
+      }
+      setDownloadProcessResult({
+        title: data.title || 'Video',
+        thumbnail: data.thumbnail ?? null,
+        sourceHost: data.sourceHost || 'video',
+        pageUrl: cleanUrl,
+        options: data.options,
+      });
+    } catch {
+      setDownloadFetchError('Network error while checking video link. Please try again.');
+    } finally {
+      setDownloadFetching(false);
+    }
+  }
+
+  async function handlePasteClipboardUrl() {
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (clip && clip.trim()) {
+        setDownloadUrlInput(clip.trim());
+        void handleFetchDownloadUrl(clip.trim());
+      } else {
+        showToast('Clipboard is empty. Copy a video link first.');
+      }
+    } catch {
+      showToast('Paste the link directly into the URL box above.');
+    }
+  }
+
+  function handleTriggerDownloadOption(
+    opt: {url: string; format: string; label: string; audioUrl?: string},
+    kind: 'video' | 'audio' = 'video',
+  ) {
+    if (!downloadProcessResult) return;
+    const params = new URLSearchParams({
+      url: opt.url,
+      name: downloadProcessResult.title,
+      kind,
+      referer: downloadProcessResult.pageUrl,
+    });
+    if (kind === 'audio') {
+      params.set('targetFormat', 'mp3');
+    }
+    if (opt.audioUrl && kind === 'video') {
+      params.set('audioUrl', opt.audioUrl);
+    }
+    const anchor = document.createElement('a');
+    anchor.href = `/api/download?${params.toString()}`;
+    anchor.download = `${downloadProcessResult.title}.${kind === 'audio' ? 'mp3' : 'mp4'}`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    showToast(`Starting ${kind === 'audio' ? 'MP3 Audio' : opt.label} download...`);
   }
 
   async function handleVaultFileAdd(e: ChangeEvent<HTMLInputElement>) {
@@ -2137,13 +2266,161 @@ export default function App() {
         </main>
       )}
 
-      {/* TAB 3: SECRET VAULT */}
+      {/* TAB 3: DOWNLOAD (Paste Video Link Downloader) */}
+      {bottomTab === 'download' && (
+        <main className="w-full max-w-[960px] mx-auto px-4 pt-2 flex flex-col gap-3.5 flex-1">
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="rounded-2xl border p-4 sm:p-5"
+          >
+            <div className="flex items-center gap-2.5 mb-1">
+              <Download style={{color: theme.accent}} className="w-5 h-5" />
+              <h2 className="text-[17px] font-bold">Download Video &amp; Audio</h2>
+            </div>
+            <p style={{color: theme.muted}} className="text-[12px]">
+              Paste any video link below to fetch HD MP4 video or MP3 audio formats.
+            </p>
+
+            <div className="mt-3.5 flex flex-col gap-2.5">
+              <div className="relative flex items-center">
+                <Link2 style={{color: theme.muted}} className="w-4 h-4 absolute left-3.5 pointer-events-none" />
+                <input
+                  type="url"
+                  value={downloadUrlInput}
+                  onChange={(e) => {
+                    setDownloadUrlInput(e.target.value);
+                    setDownloadFetchError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleFetchDownloadUrl();
+                    }
+                  }}
+                  placeholder="Paste video link (https://...)"
+                  className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-black/25 border border-white/15 text-[13px] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handlePasteClipboardUrl()}
+                  style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                  className="min-h-[42px] px-3.5 rounded-xl border text-[13px] font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Clipboard className="w-4 h-4" /> Paste
+                </button>
+                {downloadUrlInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDownloadUrlInput('');
+                      setDownloadProcessResult(null);
+                      setDownloadFetchError(null);
+                    }}
+                    style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                    className="min-h-[42px] px-3 rounded-xl border text-[13px] cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={downloadFetching}
+                  onClick={() => void handleFetchDownloadUrl()}
+                  style={{backgroundColor: theme.accent, color: theme.accentText}}
+                  className="flex-1 min-h-[42px] px-4 rounded-xl text-[13px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {downloadFetching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                  {downloadFetching ? 'Checking Link...' : 'Get Video'}
+                </button>
+              </div>
+            </div>
+
+            {downloadFetchError && (
+              <p className="mt-3 text-[12px] text-[#EF4444] leading-relaxed">{downloadFetchError}</p>
+            )}
+
+            <p style={{color: theme.muted}} className="mt-3.5 text-[11px] leading-relaxed">
+              Supported: Facebook &amp; Reels · Instagram · TikTok · X (Twitter) · Pinterest · Vimeo · Dailymotion · Reddit · Direct MP4 · YouTube (Android APK recommended for YouTube if cloud IP is checked)
+            </p>
+          </div>
+
+          {downloadProcessResult && (
+            <div
+              style={{backgroundColor: theme.surface, borderColor: theme.border}}
+              className="rounded-2xl border p-4"
+            >
+              <div className="flex items-start gap-3">
+                {downloadProcessResult.thumbnail && (
+                  <img
+                    src={downloadProcessResult.thumbnail}
+                    alt={downloadProcessResult.title}
+                    className="w-24 h-16 rounded-lg object-cover bg-black shrink-0"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-[14px] font-semibold line-clamp-2">{downloadProcessResult.title}</p>
+                  <p style={{color: theme.muted}} className="text-[11px] mt-0.5">
+                    Source: {downloadProcessResult.sourceHost}
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-3.5 flex flex-col gap-2">
+                {downloadProcessResult.options.map((opt, i) => (
+                  <button
+                    key={`${opt.url}-${i}`}
+                    type="button"
+                    onClick={() => handleTriggerDownloadOption(opt, 'video')}
+                    style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border flex items-center justify-between gap-2 text-left hover:opacity-90 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Download style={{color: theme.accent}} className="w-4 h-4 shrink-0" />
+                      <span className="text-[13px] font-medium truncate">{opt.label}</span>
+                    </div>
+                    <span style={{color: theme.accent}} className="text-[11px] font-bold shrink-0">
+                      {opt.format}
+                      {opt.sizeBytes ? ` · ${formatBytes(opt.sizeBytes)}` : ''}
+                    </span>
+                  </button>
+                ))}
+
+                {downloadProcessResult.options[0] && (
+                  <button
+                    type="button"
+                    onClick={() => handleTriggerDownloadOption(downloadProcessResult.options[0], 'audio')}
+                    style={{borderColor: theme.accent, color: theme.accent}}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer"
+                  >
+                    <Music className="w-4 h-4" /> Extract MP3 Audio
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </main>
+      )}
+
+      {/* SECRET VAULT (Accessible via ME -> Privacy) */}
       {bottomTab === 'vault' && (
         <main className="w-full max-w-[960px] mx-auto px-4 pt-2 flex-1">
+          <div className="mb-2">
+            <button
+              type="button"
+              onClick={() => setBottomTab('me')}
+              style={{color: theme.accent}}
+              className="text-[13px] font-semibold flex items-center gap-1 py-1 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" /> Back to ME
+            </button>
+          </div>
           {!vaultUnlocked ? (
             <div
               style={{backgroundColor: theme.surface, borderColor: theme.border}}
-              className="max-w-[400px] mx-auto mt-6 rounded-2xl border p-6 text-center"
+              className="max-w-[400px] mx-auto mt-4 rounded-2xl border p-6 text-center"
             >
               <div
                 style={{backgroundColor: theme.surfaceAlt, color: theme.accent}}
@@ -2313,9 +2590,18 @@ export default function App() {
                 </p>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-lg bg-[#E6C573] text-[#2A1F05] text-[11px] font-extrabold shrink-0">
-              VIP Activated
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="px-2.5 py-1 rounded-lg bg-[#E6C573] text-[#2A1F05] text-[11px] font-extrabold">
+                VIP
+              </span>
+              <button
+                type="button"
+                onClick={handlePhoneLogout}
+                className="px-2.5 py-1 rounded-lg border border-[#EF4444]/60 text-[#EF4444] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <LogOut className="w-3 h-3" /> Log Out
+              </button>
+            </div>
           </div>
 
           {/* 4x2 PLAYit Feature Grid */}
@@ -2328,7 +2614,7 @@ export default function App() {
                 label: 'Downloads',
                 icon: Download,
                 color: '#3B82F6',
-                onClick: () => setDownloadsModalOpen(true),
+                onClick: () => setBottomTab('download'),
               },
               {
                 label: 'MP3 Convert',
@@ -2525,6 +2811,20 @@ export default function App() {
                 <ChevronRight className="w-4 h-4 opacity-50" />
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={handlePhoneLogout}
+              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3">
+                <LogOut className="w-4 h-4 text-[#EF4444]" />
+                <span className="text-[14px] font-semibold text-[#EF4444]">
+                  Log Out / Switch Number
+                </span>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#EF4444]/60" />
+            </button>
           </div>
 
           {/* Secret 5-tap version footer — 1-tap if logged in with 01332756124 */}
@@ -2560,7 +2860,10 @@ export default function App() {
           <div className="max-w-[960px] mx-auto flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setPlayerExpanded(true)}
+              onClick={() => {
+                setPlayerControlsVisible(true);
+                setPlayerExpanded(true);
+              }}
               className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
             >
               <div className="w-9 h-9 rounded-full bg-black border border-white/15 flex items-center justify-center shrink-0">
@@ -2598,7 +2901,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Bottom Navigation Bar */}
+      {/* Bottom Navigation Bar (VIDEO | MUSIC | DOWNLOAD | ME) */}
       <nav
         style={{backgroundColor: theme.surface, borderColor: theme.border}}
         className="fixed bottom-0 left-0 right-0 z-40 h-[56px] border-t flex items-center justify-around"
@@ -2607,12 +2910,12 @@ export default function App() {
           [
             {id: 'video', label: 'VIDEO', icon: Play},
             {id: 'music', label: 'MUSIC', icon: Music},
-            {id: 'vault', label: 'VAULT', icon: Lock},
+            {id: 'download', label: 'DOWNLOAD', icon: Download},
             {id: 'me', label: 'ME', icon: User},
           ] as const
         ).map((nav) => {
           const Icon = nav.icon;
-          const active = bottomTab === nav.id;
+          const active = bottomTab === nav.id || (nav.id === 'me' && bottomTab === 'vault');
           return (
             <button
               key={nav.id}
@@ -2628,16 +2931,23 @@ export default function App() {
         })}
       </nav>
 
-      {/* Full Expanded PLAYit Video & Vinyl Audio Player Overlay */}
+      {/* Full Expanded PLAYit Video & Vinyl Audio Player Overlay (Tap video to toggle clean fullscreen controls) */}
       {playerExpanded && currentItem && (
-        <div ref={playerOverlayRef} className="fixed inset-0 z-50 bg-[#0A0A0C] text-white flex flex-col">
+        <div
+          ref={playerOverlayRef}
+          className="fixed inset-0 z-50 bg-black text-white relative overflow-hidden"
+        >
           {/* Top Bar */}
-          {!playerLocked && (
-            <div className="px-3 py-2.5 flex items-center justify-between gap-1.5 bg-black/75 z-20">
+          {!playerLocked && (playerControlsVisible || currentItem.isAudioOnly || screenOffMode) && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-0 left-0 right-0 px-3 py-2.5 flex items-center justify-between gap-1.5 bg-black/75 backdrop-blur-sm z-20"
+            >
               <button
                 type="button"
                 onClick={() => {
                   setIsFullscreen(false);
+                  setPlayerControlsVisible(true);
                   setPlayerExpanded(false);
                 }}
                 aria-label="Back"
@@ -2676,7 +2986,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setScreenOffMode((v) => !v)}
+                  onClick={() => {
+                    setScreenOffMode((v) => !v);
+                    setPlayerControlsVisible(true);
+                  }}
                   style={screenOffMode ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
                   aria-label="Vinyl Audio Mode"
                   className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
@@ -2703,11 +3016,20 @@ export default function App() {
             </div>
           )}
 
-          {/* Center Viewport */}
-          <div className="flex-1 relative flex items-center justify-center bg-black overflow-hidden">
+          {/* Center Fullscreen Viewport (Tap anywhere on video to hide/show all controls) */}
+          <div
+            onClick={() => {
+              if (currentItem.isAudioOnly || screenOffMode) return;
+              setPlayerControlsVisible((v) => !v);
+            }}
+            className="w-full h-full relative flex items-center justify-center bg-black overflow-hidden cursor-pointer"
+          >
             {currentItem.isAudioOnly || screenOffMode ? (
               /* PLAYit Vinyl Audio Stage */
-              <div className="flex flex-col items-center text-center p-6 max-w-[380px]">
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="flex flex-col items-center text-center p-6 max-w-[380px] cursor-default"
+              >
                 <div className="w-36 h-36 rounded-full bg-[#18191E] border-4 border-white/10 shadow-2xl flex items-center justify-center mb-5 relative">
                   <Disc3
                     style={{color: theme.accent}}
@@ -2789,7 +3111,7 @@ export default function App() {
                 {nightMode && <div className="pointer-events-none absolute inset-0 bg-[#F59E0B]/15 mix-blend-multiply" />}
 
                 {activeSubtitleText && (
-                  <div className="pointer-events-none absolute bottom-10 left-4 right-4 text-center">
+                  <div className="pointer-events-none absolute bottom-24 left-4 right-4 text-center">
                     <span className="inline-block bg-black/75 text-white px-3 py-1.5 rounded-lg text-[13px] whitespace-pre-line">
                       {activeSubtitleText}
                     </span>
@@ -2798,37 +3120,53 @@ export default function App() {
 
                 {/* Left Floating Viewport Controls: Mute + Lock */}
                 {!playerLocked ? (
-                  <div className="absolute left-3 top-1/2 -translate-y-1/2 flex flex-col gap-2.5 z-10">
-                    <button
-                      type="button"
-                      onClick={() => setIsMuted((v) => !v)}
-                      aria-label={isMuted ? 'Unmute' : 'Mute'}
-                      className="w-10 h-10 rounded-full bg-black/60 border border-white/15 flex items-center justify-center cursor-pointer"
+                  playerControlsVisible && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 flex flex-col gap-2.5 z-10"
                     >
-                      {isMuted ? <VolumeX className="w-4 h-4 text-[#EF4444]" /> : <Volume2 className="w-4 h-4" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPlayerLocked(true)}
-                      aria-label="Lock screen"
-                      className="w-10 h-10 rounded-full bg-black/60 border border-white/15 flex items-center justify-center cursor-pointer"
-                    >
-                      <Lock className="w-4 h-4" />
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => setIsMuted((v) => !v)}
+                        aria-label={isMuted ? 'Unmute' : 'Mute'}
+                        className="w-10 h-10 rounded-full bg-black/60 border border-white/15 flex items-center justify-center cursor-pointer"
+                      >
+                        {isMuted ? <VolumeX className="w-4 h-4 text-[#EF4444]" /> : <Volume2 className="w-4 h-4" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPlayerLocked(true);
+                          setPlayerControlsVisible(true);
+                        }}
+                        aria-label="Lock screen"
+                        className="w-10 h-10 rounded-full bg-black/60 border border-white/15 flex items-center justify-center cursor-pointer"
+                      >
+                        <Lock className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setPlayerLocked(false)}
-                    className="absolute left-4 top-1/2 -translate-y-1/2 px-3.5 py-2.5 rounded-full bg-black/80 border border-white/25 text-[12px] font-semibold flex items-center gap-1.5 z-20 cursor-pointer"
-                  >
-                    <Unlock className="w-4 h-4" /> Unlock
-                  </button>
+                  playerControlsVisible && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPlayerLocked(false);
+                      }}
+                      className="absolute left-4 top-1/2 -translate-y-1/2 px-3.5 py-2.5 rounded-full bg-black/80 border border-white/25 text-[12px] font-semibold flex items-center gap-1.5 z-20 cursor-pointer"
+                    >
+                      <Unlock className="w-4 h-4" /> Unlock
+                    </button>
+                  )
                 )}
 
                 {/* Right Floating Viewport Controls: Clip Snapshot + PiP */}
-                {!playerLocked && (
-                  <div className="absolute right-3 top-1/2 -translate-y-1/2 flex flex-col gap-2.5 z-10">
+                {!playerLocked && playerControlsVisible && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 flex flex-col gap-2.5 z-10"
+                  >
                     <button
                       type="button"
                       onClick={handleClipSnapshot}
@@ -2852,8 +3190,11 @@ export default function App() {
             )}
 
             {/* Resume Banner */}
-            {resumeBannerSec !== null && !playerLocked && (
-              <div className="absolute bottom-3 left-3 right-3 sm:left-auto sm:right-auto bg-black/85 border border-white/15 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3 z-20">
+            {resumeBannerSec !== null && !playerLocked && playerControlsVisible && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute bottom-28 left-3 right-3 sm:left-auto sm:right-auto bg-black/85 border border-white/15 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3 z-20"
+              >
                 <span className="text-[12px]">
                   Continue from {formatDuration(resumeBannerSec)}
                 </span>
@@ -2874,8 +3215,11 @@ export default function App() {
           </div>
 
           {/* Bottom PLAYit Transport Controls */}
-          {!playerLocked && (
-            <div className="p-3.5 bg-[#121317] border-t border-white/10">
+          {!playerLocked && (playerControlsVisible || currentItem.isAudioOnly || screenOffMode) && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute bottom-0 left-0 right-0 z-20 p-3.5 bg-[#121317]/90 backdrop-blur-sm border-t border-white/10"
+            >
               <div className="flex items-center gap-2.5">
                 <span className="text-[11px] tabular-nums w-11">{formatDuration(currentTime)}</span>
                 <input

@@ -259,7 +259,7 @@ class DownloadService : Service() {
 
                 if (isYtBotBlock) {
                     val signInIntent = Intent(this@DownloadService, YouTubeLoginActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                     }
                     val signInPending = PendingIntent.getActivity(
                         this@DownloadService,

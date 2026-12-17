@@ -6,6 +6,7 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.app.RecoverableSecurityException
+import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -40,6 +41,7 @@ import android.view.SurfaceHolder
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
+import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.BaseAdapter
 import android.widget.EditText
@@ -85,7 +87,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         private const val PREF_RESUME_POS = "playit_resume_positions"
     }
 
-    enum class MainTab { VIDEO, MUSIC, VAULT, ME }
+    enum class MainTab { VIDEO, MUSIC, DOWNLOAD, VAULT, ME }
     enum class VideoSubTab { VIDEO, FOLDER, PLAYLIST }
     enum class MusicSubTab { ALL, PLAYLIST, FOLDER, ALBUM }
     enum class LoopMode { ONCE, REPEAT_ONE, LOOP_ALL, SHUFFLE }
@@ -174,6 +176,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var isHdrBoost = false
     private var isMuted = false
     private var isPlayerLocked = false
+    private var isPlayerControlsVisible = true
     private var isNightMode = false
     private var isMirrorMode = false
     private var useSwDecoder = false
@@ -613,8 +616,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         // Bottom Navigation
         binding.navVideo.setOnClickListener { switchTab(MainTab.VIDEO) }
         binding.navMusic.setOnClickListener { switchTab(MainTab.MUSIC) }
-        binding.navVault.setOnClickListener { switchTab(MainTab.VAULT) }
+        binding.navDownload.setOnClickListener { switchTab(MainTab.DOWNLOAD) }
         binding.navMe.setOnClickListener { switchTab(MainTab.ME) }
+
+        setupDownloadTabActions()
 
         // Video Sub-Tabs
         binding.subTabVideo.setOnClickListener {
@@ -684,8 +689,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             updateVaultLockStateUi()
         }
 
+        binding.btnVaultBackToMe.setOnClickListener { switchTab(MainTab.ME) }
+
         // ME Tab 4x2 Feature Grid & Menu Rows (exact match to Screen Recording!)
-        binding.btnMeDownloads.setOnClickListener { showConnectedAppsSheet() }
+        binding.btnMeDownloads.setOnClickListener { switchTab(MainTab.DOWNLOAD) }
         binding.btnMeMp3Converter.setOnClickListener { showMp3ConverterDialog() }
         binding.btnMePrivacy.setOnClickListener { switchTab(MainTab.VAULT) }
         binding.btnMeFileTransfer.setOnClickListener { showFileTransferDialog() }
@@ -712,6 +719,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             startActivity(Intent.createChooser(send, "Share to get VIP"))
         }
         binding.btnMeFeedback.setOnClickListener { openExternalUrl(remoteSettings.telegramUrl) }
+        binding.btnMeHeaderLogout.setOnClickListener { performPhoneLogout() }
+        binding.btnMeLogout.setOnClickListener { performPhoneLogout() }
 
         // Secret 5-tap trigger for PIN 152643 Admin Panel (1-tap if logged in with admin number 01332756124)
         binding.tvSecretVersionFooter.setOnClickListener {
@@ -827,6 +836,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         binding.btnMakeAudio.setOnClickListener { extractCurrentVideoToAudio() }
         binding.btnScreenOffAudio.setOnClickListener { toggleScreenOffMode() }
+
+        binding.layoutVideoViewport.setOnClickListener {
+            if (!isOverlayOpen || isInPip) return@setOnClickListener
+            if (vinylAudioStageOpen || screenOffModeEnabled || currentMedia?.isAudio == true) return@setOnClickListener
+            isPlayerControlsVisible = !isPlayerControlsVisible
+            applyPlayerOverlayControlsVisibility()
+        }
 
         binding.layoutVideoViewport.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             updateVideoSurfaceLayout()
@@ -1266,14 +1282,55 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             .show()
     }
 
+    private fun applyPlayerOverlayControlsVisibility() {
+        if (!isOverlayOpen || isInPip) return
+        val isAudioStage = vinylAudioStageOpen || screenOffModeEnabled || currentMedia?.isAudio == true
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+
+        if (isAudioStage) {
+            isPlayerControlsVisible = true
+            binding.layoutPlayerTopBar.visibility = if (isPlayerLocked) View.GONE else View.VISIBLE
+            binding.layoutPlayerControls.visibility = if (isPlayerLocked) View.GONE else View.VISIBLE
+            binding.layoutFloatingLeft.visibility = View.GONE
+            binding.layoutFloatingRight.visibility = View.GONE
+            binding.btnUnlockScreen.visibility = if (isPlayerLocked) View.VISIBLE else View.GONE
+            if (!isFullscreen) {
+                insetsController.show(WindowInsetsCompat.Type.systemBars())
+            }
+            return
+        }
+
+        if (isPlayerLocked) {
+            binding.layoutPlayerTopBar.visibility = View.GONE
+            binding.layoutPlayerControls.visibility = View.GONE
+            binding.layoutFloatingLeft.visibility = View.GONE
+            binding.layoutFloatingRight.visibility = View.GONE
+            binding.layoutResumeBanner.visibility = View.GONE
+            binding.btnUnlockScreen.visibility = if (isPlayerControlsVisible) View.VISIBLE else View.GONE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+            return
+        }
+
+        binding.btnUnlockScreen.visibility = View.GONE
+        val controlsVis = if (isPlayerControlsVisible) View.VISIBLE else View.GONE
+        binding.layoutPlayerTopBar.visibility = controlsVis
+        binding.layoutPlayerControls.visibility = controlsVis
+        binding.layoutFloatingLeft.visibility = controlsVis
+        binding.layoutFloatingRight.visibility = controlsVis
+        if (!isPlayerControlsVisible) {
+            binding.layoutResumeBanner.visibility = View.GONE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        } else if (!isFullscreen) {
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     private fun setPlayerScreenLocked(locked: Boolean) {
         isPlayerLocked = locked
-        val vis = if (locked) View.GONE else View.VISIBLE
-        binding.layoutPlayerTopBar.visibility = if (locked || isFullscreen) View.GONE else View.VISIBLE
-        binding.layoutPlayerControls.visibility = vis
-        binding.layoutFloatingLeft.visibility = vis
-        binding.layoutFloatingRight.visibility = vis
-        binding.btnUnlockScreen.visibility = if (locked) View.VISIBLE else View.GONE
+        isPlayerControlsVisible = true
+        applyPlayerOverlayControlsVisibility()
     }
 
     private fun setVinylAudioMode(enabled: Boolean) {
@@ -1284,6 +1341,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         } else if (!screenOffModeEnabled && currentMedia?.isAudio != true) {
             stopVinylSpin()
         }
+        applyPlayerOverlayControlsVisibility()
     }
 
     private fun startVinylSpin() {
@@ -1323,10 +1381,129 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     // ==================== TAB & THEME ENGINE ====================
 
+    private fun performPhoneLogout() {
+        PhoneSignupStore.signOut(this)
+        binding.etSignupPhone.setText("")
+        Toast.makeText(this, "Logged out. Sign in with any mobile number.", Toast.LENGTH_SHORT).show()
+        showSignupGate()
+    }
+
+    private fun setupDownloadTabActions() {
+        binding.etDownloadUrl.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                fetchAndShowDownloadFormats()
+                true
+            } else {
+                false
+            }
+        }
+
+        binding.btnPasteDownloadUrl.setOnClickListener {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clipText = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            val cleaned = VideoFormatFetcher.extractFirstUrl(clipText)
+            if (VideoFormatFetcher.isValidWebUrl(cleaned)) {
+                binding.etDownloadUrl.setText(cleaned)
+                fetchAndShowDownloadFormats()
+            } else {
+                Toast.makeText(this, "Copy a video link first, then tap Paste.", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnClearDownloadUrl.setOnClickListener {
+            binding.etDownloadUrl.setText("")
+            binding.cardDownloadResult.visibility = View.GONE
+            binding.tvDownloadFetchError.visibility = View.GONE
+        }
+
+        binding.btnFetchDownloadUrl.setOnClickListener {
+            fetchAndShowDownloadFormats()
+        }
+    }
+
+    private fun fetchAndShowDownloadFormats() {
+        val rawText = binding.etDownloadUrl.text?.toString().orEmpty()
+        val url = VideoFormatFetcher.extractFirstUrl(rawText)
+        if (!VideoFormatFetcher.isValidWebUrl(url)) {
+            binding.tvDownloadFetchError.text = "Paste a valid video link starting with https:// or http://"
+            binding.tvDownloadFetchError.visibility = View.VISIBLE
+            binding.cardDownloadResult.visibility = View.GONE
+            return
+        }
+
+        binding.tvDownloadFetchError.visibility = View.GONE
+        binding.cardDownloadResult.visibility = View.GONE
+        binding.pbDownloadFetch.visibility = View.VISIBLE
+        binding.btnFetchDownloadUrl.isEnabled = false
+
+        lifecycleScope.launch {
+            try {
+                val meta = withContext(Dispatchers.IO) {
+                    VideoFormatFetcher.fetchFormats(applicationContext, url)
+                }
+                binding.tvDownloadResultTitle.text = meta.title
+                binding.tvDownloadResultMeta.text = meta.note ?: "Tap any format below to start downloading"
+                binding.layoutDownloadFormats.removeAllViews()
+
+                val density = resources.displayMetrics.density
+                for (opt in meta.options) {
+                    val btn = MaterialButton(
+                        this@MainActivity,
+                        null,
+                        com.google.android.material.R.attr.materialButtonOutlinedStyle
+                    ).apply {
+                        text = if (opt.sizeBytes != null && opt.sizeBytes > 0L) {
+                            "${opt.label} (${formatFileSize(opt.sizeBytes)})"
+                        } else {
+                            opt.label
+                        }
+                        isAllCaps = false
+                        setTextColor(if (opt.isAudio) currentTheme.accent else currentTheme.text)
+                        strokeColor = ColorStateList.valueOf(if (opt.isAudio) currentTheme.accent else currentTheme.border)
+                        cornerRadius = (10 * density).toInt()
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            (44 * density).toInt()
+                        ).apply {
+                            bottomMargin = (8 * density).toInt()
+                        }
+                        setOnClickListener {
+                            val svc = Intent(this@MainActivity, DownloadService::class.java).apply {
+                                action = DownloadService.ACTION_START_DOWNLOAD
+                                putExtra(DownloadService.EXTRA_URL, meta.resolvedUrl)
+                                putExtra(DownloadService.EXTRA_FORMAT, opt.formatSelector)
+                                putExtra(DownloadService.EXTRA_IS_AUDIO, opt.isAudio)
+                                putExtra(DownloadService.EXTRA_EXT, opt.ext)
+                                putExtra(DownloadService.EXTRA_AUDIO_QUALITY, opt.audioQuality)
+                                putExtra(DownloadService.EXTRA_LABEL, opt.label)
+                            }
+                            ContextCompat.startForegroundService(this@MainActivity, svc)
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Downloading (${opt.label})...",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    binding.layoutDownloadFormats.addView(btn)
+                }
+                binding.cardDownloadResult.visibility = View.VISIBLE
+            } catch (e: Exception) {
+                binding.tvDownloadFetchError.text =
+                    e.localizedMessage ?: "Could not load formats for this link. Try another link."
+                binding.tvDownloadFetchError.visibility = View.VISIBLE
+            } finally {
+                binding.pbDownloadFetch.visibility = View.GONE
+                binding.btnFetchDownloadUrl.isEnabled = true
+            }
+        }
+    }
+
     private fun switchTab(tab: MainTab) {
         currentTab = tab
         binding.tabContentVideo.visibility = if (tab == MainTab.VIDEO) View.VISIBLE else View.GONE
         binding.tabContentMusic.visibility = if (tab == MainTab.MUSIC) View.VISIBLE else View.GONE
+        binding.tabContentDownload.visibility = if (tab == MainTab.DOWNLOAD) View.VISIBLE else View.GONE
         binding.tabContentVault.visibility = if (tab == MainTab.VAULT) View.VISIBLE else View.GONE
         binding.tabContentMe.visibility = if (tab == MainTab.ME) View.VISIBLE else View.GONE
 
@@ -1349,11 +1526,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         binding.ivNavMusic.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.MUSIC) activeColor else inactiveColor)
         binding.tvNavMusic.setTextColor(if (currentTab == MainTab.MUSIC) activeColor else inactiveColor)
 
-        binding.ivNavVault.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.VAULT) activeColor else inactiveColor)
-        binding.tvNavVault.setTextColor(if (currentTab == MainTab.VAULT) activeColor else inactiveColor)
+        binding.ivNavDownload.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.DOWNLOAD) activeColor else inactiveColor)
+        binding.tvNavDownload.setTextColor(if (currentTab == MainTab.DOWNLOAD) activeColor else inactiveColor)
 
-        binding.ivNavMe.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.ME) activeColor else inactiveColor)
-        binding.tvNavMe.setTextColor(if (currentTab == MainTab.ME) activeColor else inactiveColor)
+        val meActive = currentTab == MainTab.ME || currentTab == MainTab.VAULT
+        binding.ivNavMe.imageTintList = ColorStateList.valueOf(if (meActive) activeColor else inactiveColor)
+        binding.tvNavMe.setTextColor(if (meActive) activeColor else inactiveColor)
 
         binding.subTabVideo.setTextColor(if (currentVideoSubTab == VideoSubTab.VIDEO) activeColor else inactiveColor)
         binding.subTabFolder.setTextColor(if (currentVideoSubTab == VideoSubTab.FOLDER) activeColor else inactiveColor)
@@ -1456,6 +1634,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         binding.tvMiniSub.setTextColor(theme.muted)
         binding.btnMiniPlayPause.imageTintList = ColorStateList.valueOf(theme.text)
         binding.btnMiniClose.imageTintList = ColorStateList.valueOf(theme.muted)
+
+        binding.tabContentDownload.setBackgroundColor(theme.bg)
+        binding.etDownloadUrl.setBackgroundColor(theme.surfaceAlt)
+        binding.etDownloadUrl.setTextColor(theme.text)
+        binding.btnFetchDownloadUrl.backgroundTintList = ColorStateList.valueOf(theme.accent)
+        binding.btnFetchDownloadUrl.setTextColor(theme.accentText)
+        binding.tvDownloadPlatformsNote.setTextColor(theme.muted)
 
         binding.tabContentMe.setBackgroundColor(theme.bg)
         binding.tvMePhone.setTextColor(theme.text)
@@ -2167,15 +2352,20 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun openPlayerOverlay() {
         isOverlayOpen = true
+        isPlayerControlsVisible = true
         binding.layoutPlayerOverlay.visibility = View.VISIBLE
         binding.layoutMiniPlayer.visibility = View.GONE
+        applyPlayerOverlayControlsVisibility()
     }
 
     private fun closePlayerOverlay() {
         isOverlayOpen = false
+        isPlayerControlsVisible = true
         vinylAudioStageOpen = false
         setPlayerScreenLocked(false)
         binding.layoutPlayerOverlay.visibility = View.GONE
+        WindowCompat.getInsetsController(window, window.decorView)
+            .show(WindowInsetsCompat.Type.systemBars())
         updateMiniPlayerUi()
     }
 
@@ -2562,7 +2752,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (fullscreen && !isOverlayOpen) {
             openPlayerOverlay()
         }
-        binding.layoutPlayerTopBar.visibility = if (fullscreen || isPlayerLocked) View.GONE else View.VISIBLE
         binding.layoutMiniPlayer.visibility = View.GONE
         updateVideoSurfaceLayout()
         updateScreenLabels()
@@ -2578,9 +2767,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         } else {
-            insetsController.show(WindowInsetsCompat.Type.systemBars())
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
+        applyPlayerOverlayControlsVisibility()
     }
 
     private fun enterPipMode() {
@@ -2627,11 +2816,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             binding.layoutFloatingRight.visibility = View.GONE
         } else {
             binding.layoutMainApp.visibility = View.VISIBLE
-            binding.layoutPlayerTopBar.visibility = View.VISIBLE
-            binding.layoutPlayerControls.visibility = View.VISIBLE
-            binding.layoutFloatingLeft.visibility = View.VISIBLE
-            binding.layoutFloatingRight.visibility = View.VISIBLE
+            isPlayerControlsVisible = true
             setFullscreenMode(false)
+            applyPlayerOverlayControlsVisibility()
             if (!isOverlayOpen) {
                 updateMiniPlayerUi()
             }

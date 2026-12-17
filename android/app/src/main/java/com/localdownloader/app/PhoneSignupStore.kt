@@ -48,6 +48,13 @@ object PhoneSignupStore {
         return parseRecord(raw)
     }
 
+    fun signOut(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_ACTIVE_USER)
+            .apply()
+    }
+
     fun getLocalAdminRecords(context: Context): List<SignedPhoneSession> {
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_ADMIN_LIST, null) ?: return emptyList()

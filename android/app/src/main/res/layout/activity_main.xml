@@ -570,7 +570,192 @@
                     android:dividerHeight="1dp" />
             </LinearLayout>
 
-            <!-- TAB 3: PRIVACY VAULT (Hide Photos & Videos) -->
+            <!-- TAB 3: DOWNLOAD (Paste Video Link Downloader) -->
+            <ScrollView
+                android:id="@+id/tabContentDownload"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:cardBackgroundColor="@color/bg_surface"
+                        app:cardCornerRadius="18dp"
+                        app:cardElevation="0dp"
+                        app:strokeColor="@color/border_subtle"
+                        app:strokeWidth="1dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:padding="16dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Download Video &amp; Audio"
+                                android:textColor="@color/ink_primary"
+                                android:textSize="17sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="Paste any video link below to download MP4 or MP3 directly to your phone."
+                                android:textColor="@color/ink_secondary"
+                                android:textSize="12sp" />
+
+                            <EditText
+                                android:id="@+id/etDownloadUrl"
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:layout_marginTop="12dp"
+                                android:background="@color/bg_subtle"
+                                android:hint="Paste video link (https://...)"
+                                android:imeOptions="actionGo"
+                                android:inputType="textUri"
+                                android:maxLines="1"
+                                android:paddingHorizontal="12dp"
+                                android:textColor="@color/ink_primary"
+                                android:textColorHint="@color/ink_muted"
+                                android:textSize="13sp" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:orientation="horizontal">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnPasteDownloadUrl"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="42dp"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="1"
+                                    android:text="Paste"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/ink_primary"
+                                    android:textSize="13sp"
+                                    app:cornerRadius="10dp"
+                                    app:strokeColor="@color/border_subtle" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnClearDownloadUrl"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="42dp"
+                                    android:layout_marginEnd="6dp"
+                                    android:minWidth="0dp"
+                                    android:paddingHorizontal="14dp"
+                                    android:text="Clear"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/ink_secondary"
+                                    android:textSize="13sp"
+                                    app:cornerRadius="10dp"
+                                    app:strokeColor="@color/border_subtle" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnFetchDownloadUrl"
+                                    style="@style/Widget.Material3.Button.UnelevatedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="42dp"
+                                    android:layout_weight="1.4"
+                                    android:backgroundTint="@color/accent_green"
+                                    android:text="Get Video"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/accent_text"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold"
+                                    app:cornerRadius="10dp" />
+                            </LinearLayout>
+
+                            <ProgressBar
+                                android:id="@+id/pbDownloadFetch"
+                                android:layout_width="28dp"
+                                android:layout_height="28dp"
+                                android:layout_gravity="center_horizontal"
+                                android:layout_marginTop="12dp"
+                                android:visibility="gone" />
+
+                            <TextView
+                                android:id="@+id/tvDownloadFetchError"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:textColor="#EF4444"
+                                android:textSize="12sp"
+                                android:visibility="gone" />
+
+                            <TextView
+                                android:id="@+id/tvDownloadPlatformsNote"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="12dp"
+                                android:text="Supported: YouTube · Facebook &amp; Reels · Instagram · TikTok · X (Twitter) · Pinterest · Vimeo · Dailymotion · Reddit · Direct MP4"
+                                android:textColor="@color/ink_muted"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/cardDownloadResult"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:visibility="gone"
+                        app:cardBackgroundColor="@color/bg_surface"
+                        app:cardCornerRadius="16dp"
+                        app:cardElevation="0dp"
+                        app:strokeColor="@color/border_subtle"
+                        app:strokeWidth="1dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:padding="14dp">
+
+                            <TextView
+                                android:id="@+id/tvDownloadResultTitle"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:maxLines="2"
+                                android:text="Choose Format"
+                                android:textColor="@color/ink_primary"
+                                android:textSize="14sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvDownloadResultMeta"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:textColor="@color/ink_secondary"
+                                android:textSize="11sp" />
+
+                            <LinearLayout
+                                android:id="@+id/layoutDownloadFormats"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:orientation="vertical" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+                </LinearLayout>
+            </ScrollView>
+
+            <!-- PRIVACY VAULT (Accessible via ME -> Privacy) -->
             <LinearLayout
                 android:id="@+id/tabContentVault"
                 android:layout_width="match_parent"
@@ -578,6 +763,28 @@
                 android:orientation="vertical"
                 android:padding="16dp"
                 android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnVaultBackToMe"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="8dp"
+                        android:text="← Back to ME"
+                        android:textAllCaps="false"
+                        android:textColor="@color/accent_green"
+                        android:textSize="13sp" />
+                </LinearLayout>
 
                 <!-- Vault Lock Screen -->
                 <com.google.android.material.card.MaterialCardView
@@ -804,16 +1011,21 @@
                                         android:textStyle="bold" />
                                 </LinearLayout>
 
-                                <TextView
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnMeHeaderLogout"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:background="@color/vip_gold"
-                                    android:paddingHorizontal="8dp"
-                                    android:paddingVertical="3dp"
-                                    android:text="VIP Activated"
-                                    android:textColor="@color/vip_gold_ink"
+                                    android:layout_height="32dp"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:minWidth="0dp"
+                                    android:paddingHorizontal="10dp"
+                                    android:text="Log Out"
+                                    android:textAllCaps="false"
+                                    android:textColor="#EF4444"
                                     android:textSize="11sp"
-                                    android:textStyle="bold" />
+                                    app:cornerRadius="8dp"
+                                    app:strokeColor="#EF4444" />
                             </LinearLayout>
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
@@ -1222,6 +1434,39 @@
                                     android:textColor="@color/ink_primary"
                                     android:textSize="14sp" />
                             </LinearLayout>
+
+                            <View
+                                android:layout_width="match_parent"
+                                android:layout_height="1dp"
+                                android:background="@color/divider_subtle" />
+
+                            <LinearLayout
+                                android:id="@+id/btnMeLogout"
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:background="?attr/selectableItemBackground"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="16dp">
+
+                                <ImageView
+                                    android:layout_width="20dp"
+                                    android:layout_height="20dp"
+                                    android:src="@drawable/ic_person"
+                                    app:tint="#EF4444" />
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="14dp"
+                                    android:layout_weight="1"
+                                    android:text="Log Out / Switch Number"
+                                    android:textColor="#EF4444"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
@@ -1389,7 +1634,7 @@
             </LinearLayout>
 
             <LinearLayout
-                android:id="@+id/navVault"
+                android:id="@+id/navDownload"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
@@ -1399,19 +1644,19 @@
                 android:orientation="vertical">
 
                 <ImageView
-                    android:id="@+id/ivNavVault"
+                    android:id="@+id/ivNavDownload"
                     android:layout_width="20dp"
                     android:layout_height="20dp"
-                    android:contentDescription="Privacy"
-                    android:src="@drawable/ic_lock"
+                    android:contentDescription="Download"
+                    android:src="@drawable/ic_download_tray"
                     app:tint="@color/ink_secondary" />
 
                 <TextView
-                    android:id="@+id/tvNavVault"
+                    android:id="@+id/tvNavDownload"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="VAULT"
+                    android:text="DOWNLOAD"
                     android:textColor="@color/ink_secondary"
                     android:textSize="10sp"
                     android:textStyle="bold" />
@@ -1448,117 +1693,22 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- LAYER 2: Fullscreen / Expanded PLAYit Player Overlay (HDR, CC, Headphones Vinyl, Speed, Lock, Mute, Clip, More Tools) -->
-    <LinearLayout
+    <!-- LAYER 2: Fullscreen / Expanded PLAYit Player Overlay (Tap screen to toggle clean fullscreen controls) -->
+    <FrameLayout
         android:id="@+id/layoutPlayerOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#060608"
-        android:orientation="vertical"
+        android:background="#000000"
         android:visibility="gone">
-
-        <!-- Top Player Bar: Back | Title | HDR | CC | Headphones | Queue | More ⋮ -->
-        <LinearLayout
-            android:id="@+id/layoutPlayerTopBar"
-            android:layout_width="match_parent"
-            android:layout_height="52dp"
-            android:background="#121316"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="10dp">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnPlayerMinimize"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="←"
-                android:textColor="#FFFFFF"
-                android:textSize="18sp" />
-
-            <TextView
-                android:id="@+id/tvNowPlayingTitle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Playing"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/btnToggleHdr"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginEnd="6dp"
-                android:background="@color/bg_subtle"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:paddingHorizontal="8dp"
-                android:text="HDR"
-                android:textColor="#FFFFFF"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/btnPlayerSubtitles"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginEnd="4dp"
-                android:background="@color/bg_subtle"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:paddingHorizontal="8dp"
-                android:text="CC"
-                android:textColor="#FFFFFF"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-
-            <ImageButton
-                android:id="@+id/btnToggleAudioMode"
-                android:layout_width="34dp"
-                android:layout_height="34dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Audio Mode"
-                android:padding="6dp"
-                android:src="@drawable/ic_headphones"
-                app:tint="#FFFFFF" />
-
-            <ImageButton
-                android:id="@+id/btnPlayerQueue"
-                android:layout_width="34dp"
-                android:layout_height="34dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Queue"
-                android:padding="6dp"
-                android:src="@drawable/ic_queue"
-                app:tint="#FFFFFF" />
-
-            <ImageButton
-                android:id="@+id/btnPlayerMoreTools"
-                android:layout_width="34dp"
-                android:layout_height="34dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="More tools"
-                android:padding="6dp"
-                android:src="@drawable/ic_more"
-                app:tint="#FFFFFF" />
-        </LinearLayout>
 
         <!-- Video Viewport + Night/Brightness Layer + Vinyl Audio Stage + Floating Side Tools -->
         <FrameLayout
             android:id="@+id/layoutVideoViewport"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:background="#000000">
+            android:layout_height="match_parent"
+            android:background="#000000"
+            android:clickable="true"
+            android:focusable="true">
 
             <SurfaceView
                 android:id="@+id/surfaceVideo"
@@ -1750,7 +1900,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
                 android:layout_gravity="bottom|start"
-                android:layout_margin="12dp"
+                android:layout_marginStart="12dp"
+                android:layout_marginBottom="116dp"
                 android:background="#CC121316"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
@@ -1777,12 +1928,113 @@
             </LinearLayout>
         </FrameLayout>
 
-        <!-- Bottom PLAYit Player Controls -->
+        <!-- Top Player Bar Overlay: Back | Title | HDR | CC | Headphones | Queue | More ⋮ -->
+        <LinearLayout
+            android:id="@+id/layoutPlayerTopBar"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_gravity="top"
+            android:background="#B3121316"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnPlayerMinimize"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="←"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/tvNowPlayingTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Playing"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnToggleHdr"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:layout_marginEnd="6dp"
+                android:background="@color/bg_subtle"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="8dp"
+                android:text="HDR"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnPlayerSubtitles"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:layout_marginEnd="4dp"
+                android:background="@color/bg_subtle"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="8dp"
+                android:text="CC"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/btnToggleAudioMode"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Audio Mode"
+                android:padding="6dp"
+                android:src="@drawable/ic_headphones"
+                app:tint="#FFFFFF" />
+
+            <ImageButton
+                android:id="@+id/btnPlayerQueue"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Queue"
+                android:padding="6dp"
+                android:src="@drawable/ic_queue"
+                app:tint="#FFFFFF" />
+
+            <ImageButton
+                android:id="@+id/btnPlayerMoreTools"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="More tools"
+                android:padding="6dp"
+                android:src="@drawable/ic_more"
+                app:tint="#FFFFFF" />
+        </LinearLayout>
+
+        <!-- Bottom PLAYit Player Controls Overlay -->
         <LinearLayout
             android:id="@+id/layoutPlayerControls"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="#121316"
+            android:layout_gravity="bottom"
+            android:background="#CC121317"
+            android:clickable="true"
+            android:focusable="true"
             android:orientation="vertical"
             android:paddingHorizontal="14dp"
             android:paddingTop="8dp"
@@ -1921,7 +2173,7 @@
                     android:src="@drawable/ic_fullscreen" />
             </LinearLayout>
         </LinearLayout>
-    </LinearLayout>
+    </FrameLayout>
 
     <!-- LAYER 3: Mandatory Mobile Number Sign-Up Gate (No OTP, All Countries) -->
     <LinearLayout
