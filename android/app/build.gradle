@@ -21,11 +21,17 @@ android {
 
     signingConfigs {
         appSigning {
-            storeFile file('app-signing.p12')
+            def jksFile = file('app-signing.jks')
+            if (jksFile.exists()) {
+                storeFile jksFile
+                storeType 'JKS'
+            } else {
+                storeFile file('app-signing.p12')
+                storeType 'PKCS12'
+            }
             storePassword 'localdownloader123'
             keyAlias 'localdownloader'
             keyPassword 'localdownloader123'
-            storeType 'PKCS12'
         }
     }
 

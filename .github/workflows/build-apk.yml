@@ -51,10 +51,16 @@ jobs:
       - name: Build Debug APK
         working-directory: android
         run: |
-          keytool -list -keystore app/app-signing.p12 -storetype PKCS12 -storepass localdownloader123
-          gradle assembleDebug --no-daemon \
+          rm -f app/app-signing.jks
+          keytool -importkeystore \
+            -srckeystore app/app-signing.p12 -srcstoretype PKCS12 -srcstorepass localdownloader123 \
+            -destkeystore app/app-signing.jks -deststoretype JKS -deststorepass localdownloader123 \
+            -noprompt
+          keytool -list -keystore app/app-signing.jks -storetype JKS -storepass localdownloader123
+          gradle assembleDebug --no-daemon --stacktrace \
             -PappVersionCode=${{ steps.version.outputs.code }} \
             -PappVersionName=${{ steps.version.outputs.name }}
+          rm -f app/app-signing.jks
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/local-downloader.apk
 
       - name: Upload APK artifact

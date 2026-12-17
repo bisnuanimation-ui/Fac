@@ -1761,7 +1761,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         val hasPhoto = photoBmp != null
 
         binding.rootMain.setBackgroundColor(theme.bg)
-        if (hasPhoto) {
+        if (photoBmp != null) {
             binding.ivCustomThemeBg.setImageBitmap(photoBmp)
             binding.ivCustomThemeBg.visibility = View.VISIBLE
             binding.viewCustomThemeScrim.visibility = View.VISIBLE
@@ -3268,7 +3268,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 }
                 binding.btnBannerUpdate.text = "Wait..."
                 binding.btnBannerUpdate.isEnabled = false
-                binding.btnBannerUpdate.setOnClickListener(null)
+                binding.btnBannerUpdate.setOnClickListener {}
             }
             "ready" -> {
                 binding.tvUpdateBannerTitle.text = "Update ready$verText"

@@ -95,11 +95,10 @@ class AppUpdateService : Service() {
         )
 
         serviceScope.launch {
-            var partFile: File? = null
+            val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+            val partFile = File(updatesDir, "local-downloader-update.apk.part")
+            val apkFile = File(updatesDir, "local-downloader-update.apk")
             try {
-                val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
-                partFile = File(updatesDir, "local-downloader-update.apk.part")
-                val apkFile = File(updatesDir, "local-downloader-update.apk")
                 if (partFile.exists()) partFile.delete()
 
                 val req = Request.Builder()
@@ -184,7 +183,11 @@ class AppUpdateService : Service() {
 
                 // Always route through MainActivity so Android 10+ BAL rules and Unknown Apps permission prompt work smoothly
                 val openInstallerUiIntent = Intent(applicationContext, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    setFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
                     putExtra(AppUpdateManager.EXTRA_OPEN_INSTALL_FROM_NOTIF, true)
                     putExtra(AppUpdateManager.EXTRA_APK_PATH, apkFile.absolutePath)
                     putExtra(AppUpdateManager.EXTRA_VERSION_CODE, resolvedVerCode)
@@ -222,7 +225,7 @@ class AppUpdateService : Service() {
                     apkPath = apkFile.absolutePath
                 )
             } catch (e: Exception) {
-                try { partFile?.delete() } catch (_: Exception) {}
+                try { if (partFile.exists()) partFile.delete() } catch (_: Exception) {}
                 AppUpdateManager.setDownloadInProgress(applicationContext, false)
 
                 val errMsg = e.localizedMessage?.take(120) ?: "Please try again later."
