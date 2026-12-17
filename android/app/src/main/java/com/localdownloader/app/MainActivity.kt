@@ -6,10 +6,12 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.app.RecoverableSecurityException
+import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -17,6 +19,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
@@ -37,7 +40,8 @@ import android.util.Rational
 import android.util.Size
 import android.view.Gravity
 import android.view.LayoutInflater
-import android.view.SurfaceHolder
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
@@ -60,23 +64,27 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
 import com.localdownloader.app.databinding.ActivityMainBinding
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
-class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
+class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
     companion object {
         const val EXTRA_FROM_BUBBLE = "extra_from_bubble"
@@ -125,10 +133,52 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var pendingUpdateInfo: UpdateInfo? = null
     private var lastUpdateCheckMs: Long = 0L
     private var shownUpdateDialogVersion: Long = 0L
+    private var pendingInstallApkFile: File? = null
+    private var pendingInstallVersionLabel: String = ""
+    private var activeUpdateAlertDialog: AlertDialog? = null
     private var refreshConnectedAppsPermissions: (() -> Unit)? = null
     private var refreshYouTubeAccountRow: (() -> Unit)? = null
     private var testOverlayManager: FloatingButtonOverlayManager? = null
     private var isFetching = false
+
+    private val updateStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != AppUpdateManager.ACTION_UPDATE_STATE_CHANGED) return
+            val state = intent.getStringExtra(AppUpdateManager.EXTRA_STATE).orEmpty()
+            val progress = intent.getIntExtra(AppUpdateManager.EXTRA_PROGRESS, 0)
+            val versionCode = intent.getLongExtra(AppUpdateManager.EXTRA_VERSION_CODE, 0L)
+            val label = intent.getStringExtra(AppUpdateManager.EXTRA_VERSION_LABEL).orEmpty()
+                .ifBlank { pendingUpdateInfo?.versionLabel.orEmpty() }
+                .ifBlank { AppUpdateManager.getReadyApkLabel(this@MainActivity) }
+            val apkPath = intent.getStringExtra(AppUpdateManager.EXTRA_APK_PATH).orEmpty()
+            val errorMsg = intent.getStringExtra(AppUpdateManager.EXTRA_ERROR_MESSAGE).orEmpty()
+
+            if (isFinishing || isDestroyed) return
+
+            when (state) {
+                "downloading" -> {
+                    refreshUpdateBannerUi("downloading", progress, label)
+                }
+                "ready" -> {
+                    refreshUpdateBannerUi("ready", 100, label)
+                    val file = if (apkPath.isNotBlank()) {
+                        File(apkPath)
+                    } else {
+                        AppUpdateManager.getReadyApkFile(this@MainActivity, versionCode.takeIf { it > 0L })
+                    }
+                    if (file != null && file.exists()) {
+                        launchApkInstallFlow(file, label)
+                    }
+                }
+                "error" -> {
+                    refreshUpdateBannerUi("error", 0, label)
+                    if (errorMsg.isNotBlank()) {
+                        Toast.makeText(this@MainActivity, errorMsg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
 
     // Sign-up & Admin secret state
     private var selectedCountry: CountryOption = CountryCodes.ALL.first()
@@ -158,7 +208,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var currentIndex = -1
     private var currentMedia: DeviceMediaItem? = null
     private var mediaPlayer: MediaPlayer? = null
-    private var surfaceReady = false
+    private var playerSurface: Surface? = null
+    private var pendingVideoPrepare = false
     private var isPrepared = false
     private var isSeeking = false
     private var isOverlayOpen = false
@@ -166,6 +217,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var videoHeight = 9
     private var pendingStartSeekMs = 0
     private var pendingAutoPlay = false
+    private var customThemeBitmap: Bitmap? = null
 
     // Advanced PLAYit Player Controls State (matching Screen Recording)
     private var isFillScale = false
@@ -265,13 +317,46 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    private val pickThemePhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            saveAndApplyCustomThemePhoto(uri)
+        }
+    }
+
+    private val installUnknownAppsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val file = pendingInstallApkFile
+        val label = pendingInstallVersionLabel
+        if (file != null && canInstallPackagesCompat()) {
+            pendingInstallApkFile = null
+            pendingInstallVersionLabel = ""
+            proceedWithSystemPackageInstaller(file, label)
+        } else if (file != null) {
+            Toast.makeText(
+                this,
+                "Please enable 'Allow from this source' and tap Install Now.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        ContextCompat.registerReceiver(
+            this,
+            updateStateReceiver,
+            IntentFilter(AppUpdateManager.ACTION_UPDATE_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
         currentTheme = AppThemeManager.current(this)
-        binding.surfaceVideo.holder.addCallback(this)
+        binding.textureVideo.surfaceTextureListener = this
 
         setupSignupGate()
         setupPermissionsGate()
@@ -289,6 +374,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
 
         loadRemoteConfig()
+        refreshUpdateBannerFromCache()
         handleIncomingIntent(intent)
         checkAppUpdates(throttled = false)
 
@@ -474,7 +560,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun showPermissionsGate(session: SignedPhoneSession) {
         binding.tvMePhone.text = session.fullPhone
-        binding.tvMeCountry.text = "${session.flag} ${session.countryName} · VIP Activated"
+        binding.tvMeCountry.text = "${session.flag} ${session.countryName} · Signed-in Member"
         binding.layoutSignupGate.visibility = View.GONE
         binding.layoutPermissionsGate.visibility = View.VISIBLE
         binding.layoutMainApp.visibility = View.GONE
@@ -487,7 +573,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         binding.layoutPermissionsGate.visibility = View.GONE
         binding.layoutMainApp.visibility = View.VISIBLE
         binding.tvMePhone.text = session.fullPhone
-        binding.tvMeCountry.text = "${session.flag} ${session.countryName} · VIP Activated"
+        binding.tvMeCountry.text = "${session.flag} ${session.countryName} · Signed-in Member"
 
         updateStoragePermissionUi()
         if (hasVideoStoragePermission()) {
@@ -582,20 +668,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             openVaultItem(item)
         }
 
-        // Header actions (NO Search)
+        // Header & Sub-Tab Actions (Clean Header: No VIP, No Trash/Download/FB/TG, No Search)
         binding.btnBrandHome.setOnClickListener {
             switchTab(MainTab.VIDEO)
             binding.listDeviceVideos.smoothScrollToPosition(0)
         }
-        binding.btnHeaderClean.setOnClickListener { showCleanJunkDialog() }
-        binding.btnFacebook.setOnClickListener { openExternalUrl(remoteSettings.facebookUrl) }
-        binding.btnTelegram.setOnClickListener { openExternalUrl(remoteSettings.telegramUrl) }
         binding.btnAddMedia.setOnClickListener {
-            if (currentTab == MainTab.VAULT && isVaultUnlocked) {
-                launchVaultFilePicker()
-            } else {
-                launchVideoFilePicker()
-            }
+            launchVideoFilePicker()
         }
 
         // History clear & sort buttons
@@ -706,6 +785,16 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val vis = binding.cardMeThemes.visibility == View.VISIBLE
             binding.cardMeThemes.visibility = if (vis) View.GONE else View.VISIBLE
         }
+        binding.btnUploadThemePhoto.setOnClickListener {
+            try {
+                pickThemePhotoLauncher.launch("image/*")
+            } catch (_: Exception) {
+                Toast.makeText(this, "Could not open photo picker.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        binding.btnRemoveThemePhoto.setOnClickListener {
+            clearCustomThemePhoto()
+        }
         binding.btnMeHistory.setOnClickListener { showHistoryDialog() }
         binding.btnMeClean.setOnClickListener { showCleanJunkDialog() }
 
@@ -716,7 +805,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, "Watch HD videos, extract MP3 audio & download fast with local downloader: ${getString(R.string.web_admin_url)}")
             }
-            startActivity(Intent.createChooser(send, "Share to get VIP"))
+            startActivity(Intent.createChooser(send, "Share App"))
         }
         binding.btnMeFeedback.setOnClickListener { openExternalUrl(remoteSettings.telegramUrl) }
         binding.btnMeHeaderLogout.setOnClickListener { performPhoneLogout() }
@@ -1179,7 +1268,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         })
         row2.addView(makeActionChip("Mirror Mode", active = isMirrorMode) {
             isMirrorMode = !isMirrorMode
-            binding.surfaceVideo.scaleX = if (isMirrorMode) -1f else 1f
+            binding.textureVideo.scaleX = if (isMirrorMode) -1f else 1f
             Toast.makeText(this, if (isMirrorMode) "Mirrored" else "Normal", Toast.LENGTH_SHORT).show()
             dialog.dismiss()
         })
@@ -1335,7 +1424,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun setVinylAudioMode(enabled: Boolean) {
         vinylAudioStageOpen = enabled
-        binding.layoutAudioOnlyStage.visibility = if (enabled || screenOffModeEnabled || currentMedia?.isAudio == true) View.VISIBLE else View.GONE
+        val showAudioStage = enabled || screenOffModeEnabled || currentMedia?.isAudio == true
+        binding.layoutAudioOnlyStage.visibility = if (showAudioStage) View.VISIBLE else View.GONE
+        binding.textureVideo.visibility = if (showAudioStage) View.GONE else View.VISIBLE
         if (enabled) {
             startVinylSpin()
         } else if (!screenOffModeEnabled && currentMedia?.isAudio != true) {
@@ -1536,6 +1627,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         binding.subTabVideo.setTextColor(if (currentVideoSubTab == VideoSubTab.VIDEO) activeColor else inactiveColor)
         binding.subTabFolder.setTextColor(if (currentVideoSubTab == VideoSubTab.FOLDER) activeColor else inactiveColor)
         binding.subTabPlaylist.setTextColor(if (currentVideoSubTab == VideoSubTab.PLAYLIST) activeColor else inactiveColor)
+        binding.viewSubTabVideoLine.visibility = if (currentVideoSubTab == VideoSubTab.VIDEO) View.VISIBLE else View.GONE
+        binding.viewSubTabFolderLine.visibility = if (currentVideoSubTab == VideoSubTab.FOLDER) View.VISIBLE else View.GONE
+        binding.viewSubTabPlaylistLine.visibility = if (currentVideoSubTab == VideoSubTab.PLAYLIST) View.VISIBLE else View.GONE
+        binding.viewSubTabVideoLine.setBackgroundColor(activeColor)
+        binding.viewSubTabFolderLine.setBackgroundColor(activeColor)
+        binding.viewSubTabPlaylistLine.setBackgroundColor(activeColor)
 
         binding.subTabMusicAll.setTextColor(if (currentMusicSubTab == MusicSubTab.ALL) activeColor else inactiveColor)
         binding.subTabMusicPlaylist.setTextColor(if (currentMusicSubTab == MusicSubTab.PLAYLIST) activeColor else inactiveColor)
@@ -1602,53 +1699,145 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun saveAndApplyCustomThemePhoto(uri: Uri) {
+        lifecycleScope.launch {
+            val savedBmp = withContext(Dispatchers.IO) {
+                try {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                    var sample = 1
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                    while (maxDim / sample > 1440) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val decoded = contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    } ?: return@withContext null
+
+                    val outFile = File(filesDir, "custom_theme_bg.jpg")
+                    FileOutputStream(outFile).use { fos ->
+                        decoded.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                    }
+                    decoded
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (savedBmp != null) {
+                customThemeBitmap = savedBmp
+                applyTheme(currentTheme)
+                Toast.makeText(this@MainActivity, "Custom photo wallpaper applied!", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this@MainActivity, "Could not load selected photo.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun clearCustomThemePhoto() {
+        try {
+            File(filesDir, "custom_theme_bg.jpg").delete()
+        } catch (_: Exception) {
+        }
+        customThemeBitmap = null
+        applyTheme(currentTheme)
+        Toast.makeText(this, "Photo wallpaper removed.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun getActiveCustomThemeBitmap(): Bitmap? {
+        customThemeBitmap?.let { if (!it.isRecycled) return it }
+        val file = File(filesDir, "custom_theme_bg.jpg")
+        if (!file.exists()) return null
+        return try {
+            BitmapFactory.decodeFile(file.absolutePath)?.also { customThemeBitmap = it }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun applyTheme(theme: AppColorTheme) {
         currentTheme = theme
-        binding.rootMain.setBackgroundColor(theme.bg)
-        binding.layoutMainApp.setBackgroundColor(theme.bg)
-        binding.topHeader.setBackgroundColor(theme.bg)
-        binding.tvBrandName.setTextColor(theme.text)
-        binding.btnAddMedia.imageTintList = ColorStateList.valueOf(theme.text)
+        val photoBmp = getActiveCustomThemeBitmap()
+        val hasPhoto = photoBmp != null
 
-        binding.cardUpdateBanner.setCardBackgroundColor(theme.surface)
+        binding.rootMain.setBackgroundColor(theme.bg)
+        if (hasPhoto) {
+            binding.ivCustomThemeBg.setImageBitmap(photoBmp)
+            binding.ivCustomThemeBg.visibility = View.VISIBLE
+            binding.viewCustomThemeScrim.visibility = View.VISIBLE
+            binding.ivCustomThemePreview.setImageBitmap(photoBmp)
+            binding.cardCustomThemePreview.visibility = View.VISIBLE
+            binding.btnRemoveThemePhoto.visibility = View.VISIBLE
+            binding.layoutMainApp.setBackgroundColor(Color.TRANSPARENT)
+            binding.topHeader.setBackgroundColor(Color.TRANSPARENT)
+            binding.tabContentDownload.setBackgroundColor(Color.TRANSPARENT)
+            binding.tabContentMe.setBackgroundColor(Color.TRANSPARENT)
+            binding.layoutSignupGate.setBackgroundColor(Color.TRANSPARENT)
+            binding.layoutPermissionsGate.setBackgroundColor(Color.TRANSPARENT)
+        } else {
+            binding.ivCustomThemeBg.visibility = View.GONE
+            binding.viewCustomThemeScrim.visibility = View.GONE
+            binding.cardCustomThemePreview.visibility = View.GONE
+            binding.btnRemoveThemePhoto.visibility = View.GONE
+            binding.layoutMainApp.setBackgroundColor(theme.bg)
+            binding.topHeader.setBackgroundColor(theme.bg)
+            binding.tabContentDownload.setBackgroundColor(theme.bg)
+            binding.tabContentMe.setBackgroundColor(theme.bg)
+            binding.layoutSignupGate.setBackgroundColor(theme.bg)
+            binding.layoutPermissionsGate.setBackgroundColor(theme.bg)
+        }
+
+        val cardSurface = if (hasPhoto) ColorUtils.setAlphaComponent(theme.surface, 224) else theme.surface
+        binding.tvBrandName.setTextColor(if (hasPhoto) Color.WHITE else theme.text)
+        binding.btnAddMedia.imageTintList = ColorStateList.valueOf(if (hasPhoto) Color.WHITE else theme.muted)
+
+        binding.cardUpdateBanner.setCardBackgroundColor(cardSurface)
         binding.cardUpdateBanner.strokeColor = theme.accent
         binding.tvUpdateBannerTitle.setTextColor(theme.text)
         binding.btnBannerUpdate.backgroundTintList = ColorStateList.valueOf(theme.accent)
         binding.btnBannerUpdate.setTextColor(theme.accentText)
 
-        binding.cardActiveDownloads.setCardBackgroundColor(theme.surface)
+        binding.cardActiveDownloads.setCardBackgroundColor(cardSurface)
         binding.cardActiveDownloads.strokeColor = theme.border
         binding.tvActiveDownloads.setTextColor(theme.text)
 
-        binding.cardStoragePermission.setCardBackgroundColor(theme.surface)
+        binding.cardStoragePermission.setCardBackgroundColor(cardSurface)
         binding.cardStoragePermission.strokeColor = theme.border
-        binding.cardNoVideos.setCardBackgroundColor(theme.surface)
+        binding.cardNoVideos.setCardBackgroundColor(cardSurface)
         binding.cardNoVideos.strokeColor = theme.border
 
         binding.tvVideoCount.setTextColor(theme.muted)
         binding.tvShuffleCount.setTextColor(theme.text)
 
-        binding.layoutBottomNav.setBackgroundColor(theme.surface)
+        binding.dividerBottomNav.setBackgroundColor(theme.border)
+        binding.layoutBottomNav.setBackgroundColor(cardSurface)
         binding.layoutMiniPlayer.setBackgroundColor(theme.surfaceAlt)
         binding.tvMiniTitle.setTextColor(theme.text)
         binding.tvMiniSub.setTextColor(theme.muted)
         binding.btnMiniPlayPause.imageTintList = ColorStateList.valueOf(theme.text)
         binding.btnMiniClose.imageTintList = ColorStateList.valueOf(theme.muted)
 
-        binding.tabContentDownload.setBackgroundColor(theme.bg)
         binding.etDownloadUrl.setBackgroundColor(theme.surfaceAlt)
         binding.etDownloadUrl.setTextColor(theme.text)
         binding.btnFetchDownloadUrl.backgroundTintList = ColorStateList.valueOf(theme.accent)
         binding.btnFetchDownloadUrl.setTextColor(theme.accentText)
         binding.tvDownloadPlatformsNote.setTextColor(theme.muted)
 
-        binding.tabContentMe.setBackgroundColor(theme.bg)
+        binding.cardMeProfile.setCardBackgroundColor(cardSurface)
+        binding.cardMeProfile.strokeColor = theme.border
+        binding.cardMeQuickGrid.setCardBackgroundColor(cardSurface)
+        binding.cardMeQuickGrid.strokeColor = theme.border
+        binding.cardMeMenu.setCardBackgroundColor(cardSurface)
+        binding.cardMeMenu.strokeColor = theme.border
         binding.tvMePhone.setTextColor(theme.text)
+        binding.tvMeCountry.setTextColor(theme.muted)
         binding.tvSecretVersionFooter.setTextColor(theme.muted)
-        binding.cardMeThemes.setCardBackgroundColor(theme.surface)
+        binding.cardMeThemes.setCardBackgroundColor(cardSurface)
         binding.cardMeThemes.strokeColor = theme.border
+        binding.btnUploadThemePhoto.backgroundTintList = ColorStateList.valueOf(theme.accent)
+        binding.btnUploadThemePhoto.setTextColor(theme.accentText)
 
-        binding.layoutVaultLock.setCardBackgroundColor(theme.surface)
+        binding.layoutVaultLock.setCardBackgroundColor(cardSurface)
         binding.layoutVaultLock.strokeColor = theme.border
         binding.tvVaultLockTitle.setTextColor(theme.text)
         binding.tvVaultLockSub.setTextColor(theme.muted)
@@ -1661,8 +1850,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         binding.btnVaultAddFiles.setTextColor(theme.accentText)
         binding.btnVaultLockNow.setTextColor(theme.text)
 
-        binding.layoutSignupGate.setBackgroundColor(theme.bg)
-        binding.layoutPermissionsGate.setBackgroundColor(theme.bg)
         binding.btnSelectCountry.setBackgroundColor(theme.surfaceAlt)
         binding.tvSelectedCountryName.setTextColor(theme.text)
         binding.tvSelectedDialCode.setTextColor(theme.accent)
@@ -1677,7 +1864,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         window.statusBarColor = theme.bg
         @Suppress("DEPRECATION")
         window.navigationBarColor = theme.surface
-        val isLight = theme.id == "classic-light"
+        val isLight = !hasPhoto && theme.id == "classic-light"
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = isLight
             isAppearanceLightNavigationBars = isLight
@@ -2354,8 +2541,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         isOverlayOpen = true
         isPlayerControlsVisible = true
         binding.layoutPlayerOverlay.visibility = View.VISIBLE
+        binding.textureVideo.visibility = if (currentMedia?.isAudio == true || vinylAudioStageOpen) View.GONE else View.VISIBLE
+        binding.textureVideo.scaleX = if (isMirrorMode) -1f else 1f
         binding.layoutMiniPlayer.visibility = View.GONE
         applyPlayerOverlayControlsVisibility()
+        binding.layoutVideoViewport.post { updateVideoSurfaceLayout() }
     }
 
     private fun closePlayerOverlay() {
@@ -2500,11 +2690,18 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         vinylAudioStageOpen = item.isAudio
         binding.layoutAudioOnlyStage.visibility = if (item.isAudio) View.VISIBLE else View.GONE
+        binding.textureVideo.visibility = if (item.isAudio) View.GONE else View.VISIBLE
+        binding.textureVideo.scaleX = if (isMirrorMode) -1f else 1f
         if (item.isAudio) startVinylSpin() else stopVinylSpin()
+        if (item.width > 0 && item.height > 0) {
+            videoWidth = item.width
+            videoHeight = item.height
+        }
         releaseMediaPlayer()
 
         pendingStartSeekMs = savedResume
         pendingAutoPlay = autoPlay
+        pendingVideoPrepare = false
         isPrepared = false
 
         val mp = MediaPlayer()
@@ -2516,10 +2713,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .build()
             )
+            mp.setScreenOnWhilePlaying(true)
             mp.setDataSource(applicationContext, item.uri)
-            if (!item.isAudio && surfaceReady) {
-                mp.setDisplay(binding.surfaceVideo.holder)
-            }
             mp.setOnVideoSizeChangedListener { _, width, height ->
                 if (width > 0 && height > 0) {
                     videoWidth = width
@@ -2570,12 +2765,22 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
             mp.setOnErrorListener { _, _, _ ->
                 isPrepared = false
+                pendingVideoPrepare = false
                 updatePlayPauseIcon()
                 updateMiniPlayerUi()
                 Toast.makeText(this, "Could not play this file.", Toast.LENGTH_SHORT).show()
                 true
             }
-            mp.prepareAsync()
+            val activeSurface = playerSurface
+            if (!item.isAudio && openOverlay && (activeSurface == null || !activeSurface.isValid)) {
+                // Wait for TextureView's SurfaceTexture before prepareAsync so hardware video decoders never black-screen
+                pendingVideoPrepare = true
+            } else {
+                if (!item.isAudio && activeSurface != null && activeSurface.isValid) {
+                    mp.setSurface(activeSurface)
+                }
+                mp.prepareAsync()
+            }
         } catch (_: Exception) {
             releaseMediaPlayer()
             Toast.makeText(this, "Could not open media file.", Toast.LENGTH_SHORT).show()
@@ -2856,11 +3061,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         }
 
-        val lp = binding.surfaceVideo.layoutParams
+        val lp = binding.textureVideo.layoutParams
         if (lp.width != targetW || lp.height != targetH) {
             lp.width = targetW
             lp.height = targetH
-            binding.surfaceVideo.layoutParams = lp
+            binding.textureVideo.layoutParams = lp
         }
     }
 
@@ -2933,7 +3138,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         }
         isPrepared = false
+        pendingVideoPrepare = false
         try {
+            mediaPlayer?.setSurface(null)
             mediaPlayer?.reset()
             mediaPlayer?.release()
         } catch (_: Exception) {
@@ -2941,26 +3148,42 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         mediaPlayer = null
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        surfaceReady = true
-        try {
-            if (currentMedia?.isAudio != true) {
-                mediaPlayer?.setDisplay(holder)
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        playerSurface?.release()
+        val s = Surface(surface)
+        playerSurface = s
+        val mp = mediaPlayer
+        if (mp != null) {
+            try {
+                if (currentMedia?.isAudio != true) {
+                    mp.setSurface(s)
+                }
+                if (pendingVideoPrepare) {
+                    pendingVideoPrepare = false
+                    mp.prepareAsync()
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
-    }
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         updateVideoSurfaceLayout()
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        surfaceReady = false
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        updateVideoSurfaceLayout()
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         try {
-            mediaPlayer?.setDisplay(null)
+            mediaPlayer?.setSurface(null)
         } catch (_: Exception) {
         }
+        playerSurface?.release()
+        playerSurface = null
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+        // Frame rendered cleanly
     }
 
     // ==================== UPDATES & DOWNLOADS ====================
@@ -2982,28 +3205,232 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun showUpdatePrompt(info: UpdateInfo) {
         pendingUpdateInfo = info
-        binding.tvUpdateBannerTitle.text = "New version (${info.versionLabel})"
+        val readyFile = AppUpdateManager.getReadyApkFile(this, info.versionCode)
+        val initialState = when {
+            readyFile != null -> "ready"
+            AppUpdateManager.isDownloadInProgress(this) -> "downloading"
+            else -> "available"
+        }
+        refreshUpdateBannerUi(initialState, 0, info.versionLabel)
+
+        if (shownUpdateDialogVersion != info.versionCode &&
+            !AppUpdateManager.isDownloadInProgress(this) &&
+            pendingInstallApkFile == null &&
+            activeUpdateAlertDialog?.isShowing != true
+        ) {
+            shownUpdateDialogVersion = info.versionCode
+            activeUpdateAlertDialog?.dismiss()
+            val title = if (readyFile != null) {
+                "Update ready (${info.versionLabel})"
+            } else {
+                "Update available (${info.versionLabel})"
+            }
+            val msg = if (readyFile != null) {
+                "The new version is downloaded and ready to install."
+            } else {
+                "A new version of local downloader is ready. Download and install it now?"
+            }
+            val positiveLabel = if (readyFile != null) "Install Now" else "Update Now"
+            activeUpdateAlertDialog = AlertDialog.Builder(this@MainActivity)
+                .setTitle(title)
+                .setMessage(msg)
+                .setPositiveButton(positiveLabel) { d, _ ->
+                    d.dismiss()
+                    startOrInstallPendingUpdate()
+                }
+                .setNegativeButton("Later") { d, _ -> d.dismiss() }
+                .show()
+        }
+    }
+
+    private fun refreshUpdateBannerFromCache() {
+        val readyFile = AppUpdateManager.getReadyApkFile(this)
+        if (readyFile != null) {
+            val label = AppUpdateManager.getReadyApkLabel(this).ifBlank { "New build" }
+            val verCode = AppUpdateManager.getReadyApkVersionCode(this)
+            if (pendingUpdateInfo == null && verCode > 0L) {
+                pendingUpdateInfo = UpdateInfo(verCode, label, "")
+            }
+            refreshUpdateBannerUi("ready", 100, label)
+        } else if (AppUpdateManager.isDownloadInProgress(this)) {
+            refreshUpdateBannerUi("downloading", 0, pendingUpdateInfo?.versionLabel ?: "latest")
+        }
+    }
+
+    private fun refreshUpdateBannerUi(state: String, progress: Int, label: String) {
+        val verText = if (label.isNotBlank()) " ($label)" else ""
+        when (state) {
+            "downloading" -> {
+                binding.tvUpdateBannerTitle.text = if (progress > 0) {
+                    "Downloading update$verText · $progress%"
+                } else {
+                    "Downloading update$verText..."
+                }
+                binding.btnBannerUpdate.text = "Wait..."
+                binding.btnBannerUpdate.isEnabled = false
+                binding.btnBannerUpdate.setOnClickListener(null)
+            }
+            "ready" -> {
+                binding.tvUpdateBannerTitle.text = "Update ready$verText"
+                binding.btnBannerUpdate.text = "Install Now"
+                binding.btnBannerUpdate.isEnabled = true
+                binding.btnBannerUpdate.setOnClickListener { startOrInstallPendingUpdate() }
+            }
+            "error" -> {
+                binding.tvUpdateBannerTitle.text = "Update download failed"
+                binding.btnBannerUpdate.text = "Retry"
+                binding.btnBannerUpdate.isEnabled = true
+                binding.btnBannerUpdate.setOnClickListener { startOrInstallPendingUpdate() }
+            }
+            else -> {
+                binding.tvUpdateBannerTitle.text = "New version$verText"
+                binding.btnBannerUpdate.text = "Update"
+                binding.btnBannerUpdate.isEnabled = true
+                binding.btnBannerUpdate.setOnClickListener { startOrInstallPendingUpdate() }
+            }
+        }
         if (!isFullscreen && !isInPip) {
             binding.cardUpdateBanner.visibility = View.VISIBLE
         }
-        binding.btnBannerUpdate.setOnClickListener {
-            pendingUpdateInfo?.let { target ->
-                AppUpdateManager.startUpdateDownload(applicationContext, target)
-                Toast.makeText(this@MainActivity, "Downloading update...", Toast.LENGTH_SHORT).show()
-            }
+    }
+
+    private fun startOrInstallPendingUpdate() {
+        val target = pendingUpdateInfo
+        if (target != null && target.versionCode > 0L) {
+            shownUpdateDialogVersion = target.versionCode
+        }
+        val ready = AppUpdateManager.getReadyApkFile(this, target?.versionCode)
+        if (ready != null) {
+            val label = target?.versionLabel ?: AppUpdateManager.getReadyApkLabel(this)
+            launchApkInstallFlow(ready, label)
+            return
+        }
+        if (target == null || target.apkUrl.isBlank()) {
+            Toast.makeText(this, "Checking for latest update...", Toast.LENGTH_SHORT).show()
+            checkAppUpdates(throttled = false)
+            return
+        }
+        if (AppUpdateManager.isDownloadInProgress(this)) {
+            Toast.makeText(this, "Update is already downloading...", Toast.LENGTH_SHORT).show()
+            return
+        }
+        refreshUpdateBannerUi("downloading", 0, target.versionLabel)
+        AppUpdateManager.startUpdateDownload(applicationContext, target)
+        Toast.makeText(this, "Downloading update...", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun canInstallPackagesCompat(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    private fun launchApkInstallFlow(apkFile: File, versionLabel: String) {
+        if (isFinishing || isDestroyed) return
+        val archiveInfo = AppUpdateManager.validateUpdateApk(this, apkFile)
+        if (archiveInfo == null) {
+            try { apkFile.delete() } catch (_: Exception) {}
+            AppUpdateManager.clearReadyApk(this)
+            refreshUpdateBannerUi("available", 0, versionLabel)
+            Toast.makeText(this, "Update file is incomplete. Tap Update to download again.", Toast.LENGTH_LONG).show()
+            return
         }
 
-        if (shownUpdateDialogVersion != info.versionCode) {
-            shownUpdateDialogVersion = info.versionCode
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("Update available (${info.versionLabel})")
-                .setMessage("A new version of local downloader is ready. Download and install it now?")
-                .setPositiveButton("Update Now") { _, _ ->
-                    AppUpdateManager.startUpdateDownload(applicationContext, info)
-                    Toast.makeText(this@MainActivity, "Downloading update...", Toast.LENGTH_SHORT).show()
+        val installedVer = AppUpdateManager.getInstalledVersionCode(this)
+        val archiveVer = AppUpdateManager.getArchiveVersionCode(archiveInfo)
+        if (archiveVer > 0L) {
+            shownUpdateDialogVersion = maxOf(shownUpdateDialogVersion, archiveVer)
+        }
+        if (archiveVer in 1L..installedVer) {
+            AppUpdateManager.clearReadyApk(this)
+            AppUpdateManager.dismissUpdateNotifications(this)
+            binding.cardUpdateBanner.visibility = View.GONE
+            Toast.makeText(this, "Latest version is already installed.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        if (!AppUpdateManager.doSigningCertificatesMatch(this, apkFile)) {
+            val exportedUri = AppUpdateManager.exportApkToDownloads(
+                this,
+                apkFile,
+                versionLabel.ifBlank { "latest" }
+            )
+            activeUpdateAlertDialog?.dismiss()
+            activeUpdateAlertDialog = AlertDialog.Builder(this)
+                .setTitle("One-Time Clean Install Needed")
+                .setMessage(
+                    if (exportedUri != null) {
+                        "Your current build uses an older temporary signature, so Android cannot overwrite it directly.\n\nWe saved the new installer to your Downloads folder. Tap 'Uninstall Old App' once, then open the saved APK from Downloads (future updates will install automatically)."
+                    } else {
+                        "Your current build uses an older temporary signature. Please uninstall the old app once before installing the new APK so future updates install automatically."
+                    }
+                )
+                .setPositiveButton("Uninstall Old App") { _, _ ->
+                    try {
+                        startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")))
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Please uninstall the old app from phone settings.", Toast.LENGTH_LONG).show()
+                    }
+                }
+                .setNeutralButton("Try Install Anyway") { _, _ ->
+                    proceedWithSystemPackageInstaller(apkFile, versionLabel)
                 }
                 .setNegativeButton("Later", null)
                 .show()
+            return
+        }
+
+        proceedWithSystemPackageInstaller(apkFile, versionLabel)
+    }
+
+    private fun proceedWithSystemPackageInstaller(apkFile: File, versionLabel: String) {
+        if (!canInstallPackagesCompat()) {
+            pendingInstallApkFile = apkFile
+            pendingInstallVersionLabel = versionLabel
+            activeUpdateAlertDialog?.dismiss()
+            activeUpdateAlertDialog = AlertDialog.Builder(this)
+                .setTitle("Allow App Installs")
+                .setMessage("To install the update, turn on 'Allow from this source' on the next screen, then press Back.")
+                .setPositiveButton("Open Settings") { _, _ ->
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            installUnknownAppsLauncher.launch(
+                                Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")
+                                )
+                            )
+                        }
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Enable Install unknown apps in Settings.", Toast.LENGTH_LONG).show()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+
+        try {
+            val apkUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            AppUpdateManager.dismissUpdateNotifications(this)
+            startActivity(installIntent)
+        } catch (e: Exception) {
+            AppUpdateManager.exportApkToDownloads(this, apkFile, versionLabel.ifBlank { "latest" })
+            Toast.makeText(
+                this,
+                "Could not open installer directly (${e.localizedMessage ?: "blocked"}). Check Downloads folder.",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -3031,7 +3458,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         }
         if (pendingUpdateInfo == null) {
+            refreshUpdateBannerFromCache()
             checkAppUpdates(throttled = true)
+        }
+        val queuedFile = pendingInstallApkFile
+        if (queuedFile != null && canInstallPackagesCompat()) {
+            val queuedLabel = pendingInstallVersionLabel
+            pendingInstallApkFile = null
+            pendingInstallVersionLabel = ""
+            proceedWithSystemPackageInstaller(queuedFile, queuedLabel)
         }
     }
 
@@ -3052,6 +3487,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(updateStateReceiver) } catch (_: Exception) {}
+        activeUpdateAlertDialog?.dismiss()
+        activeUpdateAlertDialog = null
         progressHandler.removeCallbacks(progressTicker)
         stopVinylSpin()
         MediaPlaybackService.stateListener = null
@@ -3520,7 +3958,37 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+        if (intent == null) return
+
+        if (intent.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_INSTALL_FROM_NOTIF, false)) {
+            intent.removeExtra(AppUpdateManager.EXTRA_OPEN_INSTALL_FROM_NOTIF)
+            val apkPath = intent.getStringExtra(AppUpdateManager.EXTRA_APK_PATH).orEmpty()
+            val label = intent.getStringExtra(AppUpdateManager.EXTRA_VERSION_LABEL).orEmpty()
+            val file = if (apkPath.isNotBlank()) File(apkPath) else AppUpdateManager.getReadyApkFile(this)
+            if (file != null && file.exists()) {
+                launchApkInstallFlow(file, label)
+            } else {
+                Toast.makeText(this, "Update file expired. Downloading again...", Toast.LENGTH_SHORT).show()
+                checkAppUpdates(throttled = false)
+            }
+            return
+        }
+
+        if (intent.getBooleanExtra(AppUpdateManager.EXTRA_START_UPDATE_FROM_NOTIF, false)) {
+            intent.removeExtra(AppUpdateManager.EXTRA_START_UPDATE_FROM_NOTIF)
+            val url = intent.getStringExtra(AppUpdateManager.EXTRA_START_UPDATE_URL).orEmpty()
+            val verCode = intent.getLongExtra(AppUpdateManager.EXTRA_VERSION_CODE, 0L)
+            val label = intent.getStringExtra(AppUpdateManager.EXTRA_VERSION_LABEL).orEmpty()
+            if (url.startsWith("https://")) {
+                pendingUpdateInfo = UpdateInfo(verCode, label.ifBlank { "latest" }, url)
+                startOrInstallPendingUpdate()
+            } else {
+                checkAppUpdates(throttled = false)
+            }
+            return
+        }
+
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
             val cleaned = VideoFormatFetcher.extractFirstUrl(sharedText)
             if (VideoFormatFetcher.isValidWebUrl(cleaned)) {
@@ -3530,7 +3998,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             return
         }
 
-        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+        if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
             addAndPlayPickedVideo(intent.data!!)
         }
     }
@@ -3665,7 +4133,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 .inflate(R.layout.item_device_video, parent, false)
             val item = getItem(position)
 
-            val rowRoot = view.findViewById<LinearLayout>(R.id.rowVideoRoot)
+            val cardRow = view.findViewById<MaterialCardView>(R.id.cardVideoRow)
             val ivThumb = view.findViewById<ImageView>(R.id.ivThumb)
             val tvDur = view.findViewById<TextView>(R.id.tvDurationBadge)
             val tvTitle = view.findViewById<TextView>(R.id.tvVideoItemTitle)
@@ -3684,7 +4152,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             tvTitle.setTextColor(if (isCurrent) currentTheme.accent else currentTheme.text)
             tvMeta.setTextColor(currentTheme.muted)
             tvFolderBadge.setTextColor(currentTheme.muted)
-            rowRoot.setBackgroundColor(if (isCurrent) currentTheme.surfaceAlt else Color.TRANSPARENT)
+            val hasPhotoBg = getActiveCustomThemeBitmap() != null
+            val baseRowColor = if (isCurrent) currentTheme.surfaceAlt else currentTheme.surface
+            cardRow.setCardBackgroundColor(if (hasPhotoBg) ColorUtils.setAlphaComponent(baseRowColor, 224) else baseRowColor)
+            cardRow.strokeColor = if (isCurrent) currentTheme.accent else currentTheme.border
 
             btnMore.setOnClickListener { anchor ->
                 val menu = PopupMenu(this@MainActivity, anchor)

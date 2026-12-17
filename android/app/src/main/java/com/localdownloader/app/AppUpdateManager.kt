@@ -2,16 +2,27 @@ package com.localdownloader.app
 
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class UpdateInfo(
@@ -28,7 +39,26 @@ object AppUpdateManager {
         "https://api.github.com/repos/bisnuanimation-ui/Fac/releases?per_page=1"
     private const val PREFS_NAME = "app_update_prefs"
     private const val KEY_LAST_NOTIFIED_VERSION = "last_notified_version_code"
-    private const val UPDATE_PROMPT_NOTIF_ID = 5001
+    private const val KEY_READY_APK_VERSION = "ready_apk_version_code"
+    private const val KEY_READY_APK_LABEL = "ready_apk_version_label"
+    private const val KEY_READY_APK_PATH = "ready_apk_path"
+    private const val KEY_IS_DOWNLOADING = "is_update_downloading"
+    private const val KEY_DOWNLOADING_SINCE = "is_update_downloading_since"
+
+    const val UPDATE_PROMPT_NOTIF_ID = 5001
+    const val INSTALL_READY_NOTIF_ID = 5003
+
+    const val ACTION_UPDATE_STATE_CHANGED = "com.localdownloader.app.ACTION_UPDATE_STATE_CHANGED"
+    const val EXTRA_STATE = "extra_state"
+    const val EXTRA_PROGRESS = "extra_progress"
+    const val EXTRA_VERSION_CODE = "extra_version_code"
+    const val EXTRA_VERSION_LABEL = "extra_version_label"
+    const val EXTRA_APK_PATH = "extra_apk_path"
+    const val EXTRA_ERROR_MESSAGE = "extra_error_message"
+
+    const val EXTRA_OPEN_INSTALL_FROM_NOTIF = "extra_open_install_from_notif"
+    const val EXTRA_START_UPDATE_FROM_NOTIF = "extra_start_update_from_notif"
+    const val EXTRA_START_UPDATE_URL = "extra_start_update_url"
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -47,7 +77,10 @@ object AppUpdateManager {
             val remoteVersion = parseVersionCode(releaseBody, tagName) ?: return
             val installedVersion = getInstalledVersionCode(context)
 
-            if (remoteVersion <= installedVersion) return
+            if (remoteVersion <= installedVersion) {
+                clearReadyApkIfInstalled(context, installedVersion)
+                return
+            }
 
             val apkUrl = findApkDownloadUrl(releaseJson) ?: return
             val label = tagName.ifBlank { "v$remoteVersion" }
@@ -57,13 +90,13 @@ object AppUpdateManager {
                 apkUrl = apkUrl
             )
 
-            // Always notify the active UI so an in-app update dialog can be shown
+            // Always notify the active UI so an in-app update banner/dialog can be shown
             onUpdateAvailable?.invoke(info)
 
-            // Also send the silent notification once per version
+            // Also send the notification once per version (unless already downloaded)
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val lastNotified = prefs.getLong(KEY_LAST_NOTIFIED_VERSION, 0L)
-            if (remoteVersion > lastNotified) {
+            if (remoteVersion > lastNotified && getReadyApkFile(context, remoteVersion) == null) {
                 showUpdateNotification(context, remoteVersion, label, apkUrl)
                 prefs.edit().putLong(KEY_LAST_NOTIFIED_VERSION, remoteVersion).apply()
             }
@@ -76,7 +109,6 @@ object AppUpdateManager {
         fetchJsonString(RELEASES_LATEST_API)?.let { body ->
             return JSONObject(body)
         }
-        // Fallback if latest release flag is missing
         fetchJsonString(RELEASES_LIST_API)?.let { body ->
             val arr = JSONArray(body)
             for (i in 0 until arr.length()) {
@@ -102,16 +134,287 @@ object AppUpdateManager {
         }
     }
 
+    fun isDownloadInProgress(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val active = prefs.getBoolean(KEY_IS_DOWNLOADING, false)
+        val since = prefs.getLong(KEY_DOWNLOADING_SINCE, 0L)
+        if (active && System.currentTimeMillis() - since > 5 * 60 * 1000L) {
+            prefs.edit().putBoolean(KEY_IS_DOWNLOADING, false).apply()
+            return false
+        }
+        return active
+    }
+
+    fun setDownloadInProgress(context: Context, inProgress: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_IS_DOWNLOADING, inProgress)
+            .putLong(KEY_DOWNLOADING_SINCE, if (inProgress) System.currentTimeMillis() else 0L)
+            .apply()
+    }
+
+    fun markApkReady(context: Context, versionCode: Long, versionLabel: String, apkPath: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_IS_DOWNLOADING, false)
+            .putLong(KEY_READY_APK_VERSION, versionCode)
+            .putString(KEY_READY_APK_LABEL, versionLabel)
+            .putString(KEY_READY_APK_PATH, apkPath)
+            .apply()
+    }
+
+    fun getReadyApkLabel(context: Context): String {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_READY_APK_LABEL, "")
+            .orEmpty()
+    }
+
+    fun getReadyApkVersionCode(context: Context): Long {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_READY_APK_VERSION, 0L)
+    }
+
+    fun clearReadyApk(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_READY_APK_VERSION)
+            .remove(KEY_READY_APK_LABEL)
+            .remove(KEY_READY_APK_PATH)
+            .putBoolean(KEY_IS_DOWNLOADING, false)
+            .apply()
+    }
+
+    private fun clearReadyApkIfInstalled(context: Context, installedVersion: Long) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val readyVer = prefs.getLong(KEY_READY_APK_VERSION, 0L)
+        if (readyVer in 1L..installedVersion) {
+            val path = prefs.getString(KEY_READY_APK_PATH, null)
+            if (!path.isNullOrBlank()) {
+                try { File(path).delete() } catch (_: Exception) {}
+            }
+            clearReadyApk(context)
+            dismissUpdateNotifications(context)
+        }
+    }
+
+    fun getReadyApkFile(context: Context, minVersionCode: Long? = null): File? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val readyVer = prefs.getLong(KEY_READY_APK_VERSION, 0L)
+        val path = prefs.getString(KEY_READY_APK_PATH, null).orEmpty()
+        val file = if (path.isNotBlank()) File(path) else File(File(context.cacheDir, "updates"), "local-downloader-update.apk")
+        if (!file.exists() || file.length() < 512 * 1024L) return null
+
+        val installedVer = getInstalledVersionCode(context)
+        val archiveInfo = validateUpdateApk(context, file) ?: return null
+        val archiveVer = getArchiveVersionCode(archiveInfo)
+        val effectiveVer = if (archiveVer > 0L) archiveVer else readyVer
+
+        if (effectiveVer in 1L..installedVer) {
+            try { file.delete() } catch (_: Exception) {}
+            clearReadyApk(context)
+            return null
+        }
+        if (minVersionCode != null && effectiveVer > 0L && effectiveVer < minVersionCode) {
+            return null
+        }
+        return file
+    }
+
+    @Suppress("DEPRECATION")
+    fun validateUpdateApk(context: Context, apkFile: File): PackageInfo? {
+        return try {
+            if (!apkFile.exists() || apkFile.length() < 512 * 1024L) return null
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(flags.toLong())
+                )
+            } else {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            } ?: return null
+            if (info.packageName != context.packageName) return null
+            info
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun getArchiveVersionCode(info: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun doSigningCertificatesMatch(context: Context, apkFile: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(flags.toLong())
+                )
+            } else {
+                pm.getPackageInfo(context.packageName, flags)
+            }
+            val archiveInfo = validateUpdateApk(context, apkFile) ?: return true
+
+            val installedDigests = extractCertDigests(installedInfo)
+            val archiveDigests = extractCertDigests(archiveInfo)
+            if (installedDigests.isEmpty() || archiveDigests.isEmpty()) {
+                true
+            } else {
+                installedDigests.intersect(archiveDigests).isNotEmpty()
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractCertDigests(pkgInfo: PackageInfo): Set<String> {
+        val result = mutableSetOf<String>()
+        val md = MessageDigest.getInstance("SHA-256")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = pkgInfo.signingInfo
+            val sigs = signingInfo?.apkContentsSigners ?: signingInfo?.signingCertificateHistory
+            sigs?.forEach { sig ->
+                result.add(md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) })
+            }
+        }
+        if (result.isEmpty()) {
+            pkgInfo.signatures?.forEach { sig ->
+                result.add(md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) })
+            }
+        }
+        return result
+    }
+
+    fun exportApkToDownloads(context: Context, apkFile: File, versionLabel: String): Uri? {
+        return try {
+            val safeLabel = versionLabel.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val fileName = "local-downloader-$safeLabel.apk"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return null
+                resolver.openOutputStream(itemUri)?.use { out ->
+                    FileInputStream(apkFile).use { input ->
+                        input.copyTo(out)
+                    }
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(itemUri, values, null, null)
+                itemUri
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                dir.mkdirs()
+                val outFile = File(dir, fileName)
+                FileInputStream(apkFile).use { input ->
+                    FileOutputStream(outFile).use { out ->
+                        input.copyTo(out)
+                    }
+                }
+                Uri.fromFile(outFile)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun dismissUpdateNotifications(context: Context) {
+        try {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            manager?.cancel(UPDATE_PROMPT_NOTIF_ID)
+            manager?.cancel(INSTALL_READY_NOTIF_ID)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun sendUpdateStateBroadcast(
+        context: Context,
+        state: String,
+        progress: Int = 0,
+        versionCode: Long = 0L,
+        versionLabel: String = "",
+        apkPath: String = "",
+        errorMessage: String = ""
+    ) {
+        val intent = Intent(ACTION_UPDATE_STATE_CHANGED).apply {
+            setPackage(context.packageName)
+            putExtra(EXTRA_STATE, state)
+            putExtra(EXTRA_PROGRESS, progress)
+            putExtra(EXTRA_VERSION_CODE, versionCode)
+            putExtra(EXTRA_VERSION_LABEL, versionLabel)
+            putExtra(EXTRA_APK_PATH, apkPath)
+            putExtra(EXTRA_ERROR_MESSAGE, errorMessage)
+        }
+        context.sendBroadcast(intent)
+    }
+
     fun startUpdateDownload(context: Context, info: UpdateInfo) {
+        try {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            manager?.cancel(UPDATE_PROMPT_NOTIF_ID)
+        } catch (_: Exception) {
+        }
+
+        // If valid APK for this version is already downloaded, notify UI immediately to install!
+        val ready = getReadyApkFile(context, info.versionCode)
+        if (ready != null) {
+            sendUpdateStateBroadcast(
+                context = context,
+                state = "ready",
+                progress = 100,
+                versionCode = info.versionCode,
+                versionLabel = info.versionLabel,
+                apkPath = ready.absolutePath
+            )
+            return
+        }
+
+        if (isDownloadInProgress(context)) return
+        setDownloadInProgress(context, true)
+
         val downloadIntent = Intent(context, AppUpdateService::class.java).apply {
             action = AppUpdateService.ACTION_DOWNLOAD_UPDATE
             putExtra(AppUpdateService.EXTRA_APK_URL, info.apkUrl)
             putExtra(AppUpdateService.EXTRA_VERSION_LABEL, info.versionLabel)
+            putExtra(AppUpdateService.EXTRA_VERSION_CODE, info.versionCode)
         }
         try {
-            androidx.core.content.ContextCompat.startForegroundService(context, downloadIntent)
-        } catch (_: Exception) {
-            // Fallback for background restrictions
+            ContextCompat.startForegroundService(context, downloadIntent)
+        } catch (e: Exception) {
+            setDownloadInProgress(context, false)
+            sendUpdateStateBroadcast(
+                context = context,
+                state = "error",
+                versionCode = info.versionCode,
+                versionLabel = info.versionLabel,
+                errorMessage = e.localizedMessage ?: "Could not start update service."
+            )
         }
     }
 
@@ -142,27 +445,21 @@ object AppUpdateManager {
         versionLabel: String,
         apkUrl: String
     ) {
-        val downloadIntent = Intent(context, AppUpdateService::class.java).apply {
-            action = AppUpdateService.ACTION_DOWNLOAD_UPDATE
-            putExtra(AppUpdateService.EXTRA_APK_URL, apkUrl)
-            putExtra(AppUpdateService.EXTRA_VERSION_LABEL, versionLabel)
+        // Route notification tap through MainActivity so download + install permission + APK installer run cleanly in foreground!
+        val openAppAndDownloadIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_START_UPDATE_FROM_NOTIF, true)
+            putExtra(EXTRA_START_UPDATE_URL, apkUrl)
+            putExtra(EXTRA_VERSION_LABEL, versionLabel)
+            putExtra(EXTRA_VERSION_CODE, versionCode)
         }
 
-        val downloadPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(
-                context,
-                versionCode.toInt(),
-                downloadIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        } else {
-            PendingIntent.getService(
-                context,
-                versionCode.toInt(),
-                downloadIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            versionCode.toInt(),
+            openAppAndDownloadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val logo = try {
             BitmapFactory.decodeResource(context.resources, R.drawable.app_logo)
@@ -175,8 +472,8 @@ object AppUpdateManager {
             .setLargeIcon(logo)
             .setContentTitle("Update available ($versionLabel)")
             .setContentText("Tap Update Now to download and install the new version.")
-            .setContentIntent(downloadPendingIntent)
-            .addAction(R.drawable.ic_download_bubble, "Update Now", downloadPendingIntent)
+            .setContentIntent(pendingIntent)
+            .addAction(R.drawable.ic_download_bubble, "Update Now", pendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
@@ -190,7 +487,7 @@ object AppUpdateManager {
         }
     }
 
-    private fun getInstalledVersionCode(context: Context): Long {
+    fun getInstalledVersionCode(context: Context): Long {
         return try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

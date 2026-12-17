@@ -6,91 +6,75 @@
     android:layout_height="match_parent"
     android:background="@color/bg_canvas">
 
-    <!-- LAYER 1: Main PLAYit Dark App Shell (Search Completely Removed) -->
+    <!-- Optional Custom User Photo Wallpaper + Dark Readability Scrim -->
+    <ImageView
+        android:id="@+id/ivCustomThemeBg"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="Custom wallpaper"
+        android:scaleType="centerCrop"
+        android:visibility="gone" />
+
+    <View
+        android:id="@+id/viewCustomThemeScrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#B30D0D0F"
+        android:visibility="gone" />
+
+    <!-- LAYER 1: Main Clean Dark App Shell (Clean Header: No VIP, No Trash/Download/FB/TG, No Search) -->
     <LinearLayout
         android:id="@+id/layoutMainApp"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <!-- Top Header: Brand + VIP + Clean + Add/Downloads + Social (NO Search) -->
+        <!-- Clean Top Header: App Logo + Brand Title ONLY -->
         <LinearLayout
             android:id="@+id/topHeader"
             android:layout_width="match_parent"
-            android:layout_height="54dp"
+            android:layout_height="52dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="16dp">
 
             <LinearLayout
                 android:id="@+id/btnBrandHome"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
+                <com.google.android.material.card.MaterialCardView
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    app:cardBackgroundColor="#000000"
+                    app:cardCornerRadius="8dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="@color/border_subtle"
+                    app:strokeWidth="1dp">
+
+                    <ImageView
+                        android:id="@+id/ivHeaderLogo"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="App Logo"
+                        android:scaleType="centerCrop"
+                        android:src="@drawable/app_logo" />
+                </com.google.android.material.card.MaterialCardView>
+
                 <TextView
                     android:id="@+id/tvBrandName"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
                     android:text="@string/app_name"
                     android:textColor="@color/ink_primary"
-                    android:textSize="20sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:background="@color/vip_gold"
-                    android:paddingHorizontal="6dp"
-                    android:paddingVertical="1dp"
-                    android:text="VIP"
-                    android:textColor="@color/vip_gold_ink"
-                    android:textSize="10sp"
+                    android:textSize="19sp"
                     android:textStyle="bold" />
             </LinearLayout>
-
-            <ImageButton
-                android:id="@+id/btnHeaderClean"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Clean"
-                android:padding="8dp"
-                android:src="@drawable/ic_trash"
-                app:tint="@color/error_red" />
-
-            <ImageButton
-                android:id="@+id/btnAddMedia"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Open file"
-                android:padding="8dp"
-                android:src="@drawable/ic_download_tray"
-                app:tint="@color/ink_primary" />
-
-            <ImageButton
-                android:id="@+id/btnFacebook"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Facebook"
-                android:padding="8dp"
-                android:src="@drawable/ic_facebook" />
-
-            <ImageButton
-                android:id="@+id/btnTelegram"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Telegram"
-                android:padding="8dp"
-                android:src="@drawable/ic_telegram" />
         </LinearLayout>
 
         <!-- In-App Update Banner -->
@@ -249,49 +233,89 @@
                     </HorizontalScrollView>
                 </LinearLayout>
 
-                <!-- Sub-Tabs: Video | Folder | Playlist + Sort -->
+                <!-- Sub-Tabs: Video | Folder | Playlist + Import (+) & Sort (Matches Web) -->
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="42dp"
+                    android:layout_height="44dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="16dp">
 
-                    <TextView
-                        android:id="@+id/subTabVideo"
+                    <FrameLayout
                         android:layout_width="wrap_content"
                         android:layout_height="match_parent"
-                        android:layout_marginEnd="24dp"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center_vertical"
-                        android:text="Video"
-                        android:textColor="@color/accent_green"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
+                        android:layout_marginEnd="22dp">
 
-                    <TextView
-                        android:id="@+id/subTabFolder"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_marginEnd="24dp"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center_vertical"
-                        android:text="Folder"
-                        android:textColor="@color/ink_secondary"
-                        android:textSize="15sp" />
+                        <TextView
+                            android:id="@+id/subTabVideo"
+                            android:layout_width="wrap_content"
+                            android:layout_height="match_parent"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:text="Video"
+                            android:textColor="@color/accent_green"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/subTabPlaylist"
+                        <View
+                            android:id="@+id/viewSubTabVideoLine"
+                            android:layout_width="match_parent"
+                            android:layout_height="2.5dp"
+                            android:layout_gravity="bottom"
+                            android:background="@color/accent_green" />
+                    </FrameLayout>
+
+                    <FrameLayout
                         android:layout_width="wrap_content"
                         android:layout_height="match_parent"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center_vertical"
-                        android:text="Playlist"
-                        android:textColor="@color/ink_secondary"
-                        android:textSize="15sp" />
+                        android:layout_marginEnd="22dp">
+
+                        <TextView
+                            android:id="@+id/subTabFolder"
+                            android:layout_width="wrap_content"
+                            android:layout_height="match_parent"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:text="Folder"
+                            android:textColor="@color/ink_secondary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <View
+                            android:id="@+id/viewSubTabFolderLine"
+                            android:layout_width="match_parent"
+                            android:layout_height="2.5dp"
+                            android:layout_gravity="bottom"
+                            android:background="@color/accent_green"
+                            android:visibility="gone" />
+                    </FrameLayout>
+
+                    <FrameLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent">
+
+                        <TextView
+                            android:id="@+id/subTabPlaylist"
+                            android:layout_width="wrap_content"
+                            android:layout_height="match_parent"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:text="Playlist"
+                            android:textColor="@color/ink_secondary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <View
+                            android:id="@+id/viewSubTabPlaylistLine"
+                            android:layout_width="match_parent"
+                            android:layout_height="2.5dp"
+                            android:layout_gravity="bottom"
+                            android:background="@color/accent_green"
+                            android:visibility="gone" />
+                    </FrameLayout>
 
                     <View
                         android:layout_width="0dp"
@@ -302,10 +326,20 @@
                         android:id="@+id/tvVideoCount"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginEnd="8dp"
+                        android:layout_marginEnd="6dp"
                         android:text="0"
                         android:textColor="@color/ink_secondary"
                         android:textSize="12sp" />
+
+                    <ImageButton
+                        android:id="@+id/btnAddMedia"
+                        android:layout_width="32dp"
+                        android:layout_height="32dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Import videos"
+                        android:padding="6dp"
+                        android:src="@drawable/ic_add"
+                        app:tint="@color/ink_secondary" />
 
                     <ImageButton
                         android:id="@+id/btnSortVideos"
@@ -313,10 +347,17 @@
                         android:layout_height="32dp"
                         android:background="?attr/selectableItemBackgroundBorderless"
                         android:contentDescription="Sort"
-                        android:padding="5dp"
+                        android:padding="6dp"
                         android:src="@drawable/ic_swap"
                         app:tint="@color/ink_secondary" />
                 </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginHorizontal="16dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@color/border_subtle" />
 
                 <!-- Storage Permission Card -->
                 <com.google.android.material.card.MaterialCardView
@@ -445,8 +486,10 @@
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
                     android:layout_weight="1"
-                    android:divider="@color/divider_subtle"
-                    android:dividerHeight="1dp" />
+                    android:clipToPadding="false"
+                    android:divider="@null"
+                    android:dividerHeight="0dp"
+                    android:paddingBottom="10dp" />
             </LinearLayout>
 
             <!-- TAB 2: MUSIC (PLAYit All Songs Screen) -->
@@ -459,7 +502,7 @@
 
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="42dp"
+                    android:layout_height="44dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="16dp">
@@ -474,7 +517,7 @@
                         android:gravity="center_vertical"
                         android:text="All Songs"
                         android:textColor="@color/accent_green"
-                        android:textSize="15sp"
+                        android:textSize="14sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -487,7 +530,8 @@
                         android:gravity="center_vertical"
                         android:text="Playlist"
                         android:textColor="@color/ink_secondary"
-                        android:textSize="14sp" />
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/subTabMusicFolder"
@@ -499,7 +543,8 @@
                         android:gravity="center_vertical"
                         android:text="Folder"
                         android:textColor="@color/ink_secondary"
-                        android:textSize="14sp" />
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/subTabMusicAlbum"
@@ -510,8 +555,15 @@
                         android:gravity="center_vertical"
                         android:text="Album"
                         android:textColor="@color/ink_secondary"
-                        android:textSize="14sp" />
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginHorizontal="16dp"
+                    android:background="@color/border_subtle" />
 
                 <LinearLayout
                     android:id="@+id/btnShuffleAll"
@@ -943,7 +995,7 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- TAB 4: ME (Exact PLAYit ME Hub: VIP Activated, 4x2 Tools Grid, Settings Rows) -->
+            <!-- TAB 4: ME (Clean Web-Parity Hub: Profile Banner, 4x2 Icon Grid Card, Theme Center w/ Custom Photo Upload, Menu Rows) -->
             <ScrollView
                 android:id="@+id/tabContentMe"
                 android:layout_width="match_parent"
@@ -956,14 +1008,15 @@
                     android:orientation="vertical"
                     android:padding="16dp">
 
-                    <!-- Member Phone & VIP Activated Banner -->
+                    <!-- Member Phone & Logout Banner (Clean Border, No VIP) -->
                     <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/cardMeProfile"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         app:cardBackgroundColor="@color/bg_surface"
                         app:cardCornerRadius="16dp"
                         app:cardElevation="0dp"
-                        app:strokeColor="@color/vip_gold"
+                        app:strokeColor="@color/border_subtle"
                         app:strokeWidth="1dp">
 
                         <LinearLayout
@@ -978,12 +1031,22 @@
                                 android:gravity="center_vertical"
                                 android:orientation="horizontal">
 
-                                <ImageView
-                                    android:layout_width="42dp"
-                                    android:layout_height="42dp"
-                                    android:contentDescription="Profile"
-                                    android:scaleType="centerCrop"
-                                    android:src="@drawable/app_logo" />
+                                <com.google.android.material.card.MaterialCardView
+                                    android:layout_width="46dp"
+                                    android:layout_height="46dp"
+                                    app:cardBackgroundColor="#000000"
+                                    app:cardCornerRadius="12dp"
+                                    app:cardElevation="0dp"
+                                    app:strokeColor="@color/border_subtle"
+                                    app:strokeWidth="1dp">
+
+                                    <ImageView
+                                        android:layout_width="match_parent"
+                                        android:layout_height="match_parent"
+                                        android:contentDescription="Profile"
+                                        android:scaleType="centerCrop"
+                                        android:src="@drawable/app_logo" />
+                                </com.google.android.material.card.MaterialCardView>
 
                                 <LinearLayout
                                     android:layout_width="0dp"
@@ -1005,10 +1068,10 @@
                                         android:id="@+id/tvMeCountry"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="VIP Activated"
-                                        android:textColor="@color/vip_gold"
-                                        android:textSize="12sp"
-                                        android:textStyle="bold" />
+                                        android:layout_marginTop="2dp"
+                                        android:text="Signed-in Member"
+                                        android:textColor="@color/ink_secondary"
+                                        android:textSize="12sp" />
                                 </LinearLayout>
 
                                 <com.google.android.material.button.MaterialButton
@@ -1030,238 +1093,344 @@
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <!-- PLAYit 4x2 Quick Grid (Downloads | MP3 Converter | Privacy | File Transfer / Media Manage | Theme | History | Clean) -->
-                    <LinearLayout
+                    <!-- 4x2 Quick Feature Grid Card (Matches Web Rounded Tile Grid) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/cardMeQuickGrid"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:orientation="horizontal">
+                        app:cardBackgroundColor="@color/bg_surface"
+                        app:cardCornerRadius="16dp"
+                        app:cardElevation="0dp"
+                        app:strokeColor="@color/border_subtle"
+                        app:strokeWidth="1dp">
 
                         <LinearLayout
-                            android:id="@+id/btnMeDownloads"
-                            android:layout_width="0dp"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center"
                             android:orientation="vertical"
-                            android:paddingVertical="10dp">
+                            android:padding="12dp">
 
-                            <ImageView
-                                android:layout_width="24dp"
-                                android:layout_height="24dp"
-                                android:src="@drawable/ic_download_tray"
-                                app:tint="@color/ink_primary" />
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="horizontal">
 
-                            <TextView
-                                android:layout_width="wrap_content"
+                                <LinearLayout
+                                    android:id="@+id/btnMeDownloads"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="?attr/selectableItemBackground"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:paddingVertical="8dp">
+
+                                    <com.google.android.material.card.MaterialCardView
+                                        android:layout_width="40dp"
+                                        android:layout_height="40dp"
+                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardCornerRadius="12dp"
+                                        app:cardElevation="0dp"
+                                        app:strokeWidth="0dp">
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:layout_gravity="center"
+                                            android:src="@drawable/ic_download_tray"
+                                            app:tint="#3B82F6" />
+                                    </com.google.android.material.card.MaterialCardView>
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:gravity="center"
+                                        android:text="Downloads"
+                                        android:textColor="@color/ink_primary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:id="@+id/btnMeMp3Converter"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="?attr/selectableItemBackground"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:paddingVertical="8dp">
+
+                                    <com.google.android.material.card.MaterialCardView
+                                        android:layout_width="40dp"
+                                        android:layout_height="40dp"
+                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardCornerRadius="12dp"
+                                        app:cardElevation="0dp"
+                                        app:strokeWidth="0dp">
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:layout_gravity="center"
+                                            android:src="@drawable/ic_headphones"
+                                            app:tint="#00D65B" />
+                                    </com.google.android.material.card.MaterialCardView>
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:gravity="center"
+                                        android:text="MP3 Convert"
+                                        android:textColor="@color/ink_primary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:id="@+id/btnMePrivacy"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="?attr/selectableItemBackground"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:paddingVertical="8dp">
+
+                                    <com.google.android.material.card.MaterialCardView
+                                        android:layout_width="40dp"
+                                        android:layout_height="40dp"
+                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardCornerRadius="12dp"
+                                        app:cardElevation="0dp"
+                                        app:strokeWidth="0dp">
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:layout_gravity="center"
+                                            android:src="@drawable/ic_lock"
+                                            app:tint="#F59E0B" />
+                                    </com.google.android.material.card.MaterialCardView>
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:gravity="center"
+                                        android:text="Privacy"
+                                        android:textColor="@color/ink_primary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:id="@+id/btnMeFileTransfer"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="?attr/selectableItemBackground"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:paddingVertical="8dp">
+
+                                    <com.google.android.material.card.MaterialCardView
+                                        android:layout_width="40dp"
+                                        android:layout_height="40dp"
+                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardCornerRadius="12dp"
+                                        app:cardElevation="0dp"
+                                        app:strokeWidth="0dp">
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:layout_gravity="center"
+                                            android:src="@drawable/ic_swap"
+                                            app:tint="#8B5CF6" />
+                                    </com.google.android.material.card.MaterialCardView>
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:gravity="center"
+                                        android:text="File Transfer"
+                                        android:textColor="@color/ink_primary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:gravity="center"
-                                android:text="Downloads"
-                                android:textColor="@color/ink_primary"
-                                android:textSize="11sp" />
+                                android:orientation="horizontal">
+
+                                <LinearLayout
+                                    android:id="@+id/btnMeMediaManage"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="?attr/selectableItemBackground"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:paddingVertical="8dp">
+
+                                    <com.google.android.material.card.MaterialCardView
+                                        android:layout_width="40dp"
+                                        android:layout_height="40dp"
+                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardCornerRadius="12dp"
+                                        app:cardElevation="0dp"
+                                        app:strokeWidth="0dp">
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:layout_gravity="center"
+                                            android:src="@drawable/ic_folder"
+                                            app:tint="#10B981" />
+                                    </com.google.android.material.card.MaterialCardView>
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:gravity="center"
+                                        android:text="Media Manage"
+                                        android:textColor="@color/ink_primary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:id="@+id/btnMeTheme"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="?attr/selectableItemBackground"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:paddingVertical="8dp">
+
+                                    <com.google.android.material.card.MaterialCardView
+                                        android:layout_width="40dp"
+                                        android:layout_height="40dp"
+                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardCornerRadius="12dp"
+                                        app:cardElevation="0dp"
+                                        app:strokeWidth="0dp">
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:layout_gravity="center"
+                                            android:src="@drawable/ic_palette"
+                                            app:tint="#EC4899" />
+                                    </com.google.android.material.card.MaterialCardView>
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:gravity="center"
+                                        android:text="Theme"
+                                        android:textColor="@color/ink_primary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:id="@+id/btnMeHistory"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="?attr/selectableItemBackground"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:paddingVertical="8dp">
+
+                                    <com.google.android.material.card.MaterialCardView
+                                        android:layout_width="40dp"
+                                        android:layout_height="40dp"
+                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardCornerRadius="12dp"
+                                        app:cardElevation="0dp"
+                                        app:strokeWidth="0dp">
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:layout_gravity="center"
+                                            android:src="@drawable/ic_play"
+                                            app:tint="#06B6D4" />
+                                    </com.google.android.material.card.MaterialCardView>
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:gravity="center"
+                                        android:text="History"
+                                        android:textColor="@color/ink_primary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:id="@+id/btnMeClean"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="?attr/selectableItemBackground"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:paddingVertical="8dp">
+
+                                    <com.google.android.material.card.MaterialCardView
+                                        android:layout_width="40dp"
+                                        android:layout_height="40dp"
+                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardCornerRadius="12dp"
+                                        app:cardElevation="0dp"
+                                        app:strokeWidth="0dp">
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:layout_gravity="center"
+                                            android:src="@drawable/ic_trash"
+                                            app:tint="#EF4444" />
+                                    </com.google.android.material.card.MaterialCardView>
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:gravity="center"
+                                        android:text="Clean"
+                                        android:textColor="@color/ink_primary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+                            </LinearLayout>
                         </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
 
-                        <LinearLayout
-                            android:id="@+id/btnMeMp3Converter"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center"
-                            android:orientation="vertical"
-                            android:paddingVertical="10dp">
-
-                            <ImageView
-                                android:layout_width="24dp"
-                                android:layout_height="24dp"
-                                android:src="@drawable/ic_headphones"
-                                app:tint="@color/ink_primary" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:gravity="center"
-                                android:text="MP3 Converter"
-                                android:textColor="@color/ink_primary"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/btnMePrivacy"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center"
-                            android:orientation="vertical"
-                            android:paddingVertical="10dp">
-
-                            <ImageView
-                                android:layout_width="24dp"
-                                android:layout_height="24dp"
-                                android:src="@drawable/ic_lock"
-                                app:tint="@color/ink_primary" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:gravity="center"
-                                android:text="Privacy"
-                                android:textColor="@color/ink_primary"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/btnMeFileTransfer"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center"
-                            android:orientation="vertical"
-                            android:paddingVertical="10dp">
-
-                            <ImageView
-                                android:layout_width="24dp"
-                                android:layout_height="24dp"
-                                android:src="@drawable/ic_swap"
-                                app:tint="@color/ink_primary" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:gravity="center"
-                                android:text="File Transfer"
-                                android:textColor="@color/ink_primary"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:orientation="horizontal">
-
-                        <LinearLayout
-                            android:id="@+id/btnMeMediaManage"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center"
-                            android:orientation="vertical"
-                            android:paddingVertical="10dp">
-
-                            <ImageView
-                                android:layout_width="24dp"
-                                android:layout_height="24dp"
-                                android:src="@drawable/ic_folder"
-                                app:tint="@color/ink_primary" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:gravity="center"
-                                android:text="Media Manage"
-                                android:textColor="@color/ink_primary"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/btnMeTheme"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center"
-                            android:orientation="vertical"
-                            android:paddingVertical="10dp">
-
-                            <ImageView
-                                android:layout_width="24dp"
-                                android:layout_height="24dp"
-                                android:src="@drawable/ic_palette"
-                                app:tint="@color/ink_primary" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:gravity="center"
-                                android:text="Theme"
-                                android:textColor="@color/ink_primary"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/btnMeHistory"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center"
-                            android:orientation="vertical"
-                            android:paddingVertical="10dp">
-
-                            <ImageView
-                                android:layout_width="24dp"
-                                android:layout_height="24dp"
-                                android:src="@drawable/ic_play"
-                                app:tint="@color/ink_primary" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:gravity="center"
-                                android:text="History"
-                                android:textColor="@color/ink_primary"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/btnMeClean"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center"
-                            android:orientation="vertical"
-                            android:paddingVertical="10dp">
-
-                            <ImageView
-                                android:layout_width="24dp"
-                                android:layout_height="24dp"
-                                android:src="@drawable/ic_trash"
-                                app:tint="@color/accent_green" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:gravity="center"
-                                android:text="Clean"
-                                android:textColor="@color/ink_primary"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <!-- Inline Theme Selector Card -->
+                    <!-- Inline Theme Selector Card + Custom Photo Upload -->
                     <com.google.android.material.card.MaterialCardView
                         android:id="@+id/cardMeThemes"
                         android:layout_width="match_parent"
@@ -1288,16 +1457,78 @@
                                 android:textStyle="bold" />
 
                             <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <com.google.android.material.card.MaterialCardView
+                                    android:id="@+id/cardCustomThemePreview"
+                                    android:layout_width="40dp"
+                                    android:layout_height="40dp"
+                                    android:layout_marginEnd="10dp"
+                                    android:visibility="gone"
+                                    app:cardCornerRadius="8dp"
+                                    app:cardElevation="0dp"
+                                    app:strokeColor="@color/accent_green"
+                                    app:strokeWidth="1.5dp">
+
+                                    <ImageView
+                                        android:id="@+id/ivCustomThemePreview"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="match_parent"
+                                        android:contentDescription="Selected photo"
+                                        android:scaleType="centerCrop" />
+                                </com.google.android.material.card.MaterialCardView>
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnUploadThemePhoto"
+                                    style="@style/Widget.Material3.Button.UnelevatedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="40dp"
+                                    android:layout_weight="1"
+                                    android:backgroundTint="@color/accent_green"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:text="Upload Your Photo"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/accent_text"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold"
+                                    app:cornerRadius="10dp" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnRemoveThemePhoto"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="40dp"
+                                    android:layout_marginStart="8dp"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:minWidth="0dp"
+                                    android:paddingHorizontal="12dp"
+                                    android:text="Remove"
+                                    android:textAllCaps="false"
+                                    android:textColor="#EF4444"
+                                    android:textSize="12sp"
+                                    android:visibility="gone"
+                                    app:cornerRadius="10dp"
+                                    app:strokeColor="#EF4444" />
+                            </LinearLayout>
+
+                            <LinearLayout
                                 android:id="@+id/layoutThemeList"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="8dp"
+                                android:layout_marginTop="10dp"
                                 android:orientation="vertical" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <!-- PLAYit Settings Menu List (Settings | Recycle Bin | Share to get VIP | Help & Feedback | Rate us | About) -->
+                    <!-- Settings Menu List -->
                     <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/cardMeMenu"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
@@ -1399,7 +1630,7 @@
                                     android:layout_height="wrap_content"
                                     android:layout_marginStart="14dp"
                                     android:layout_weight="1"
-                                    android:text="Share to get VIP"
+                                    android:text="Share App"
                                     android:textColor="@color/ink_primary"
                                     android:textSize="14sp" />
                             </LinearLayout>
@@ -1567,7 +1798,13 @@
                 app:tint="@color/ink_secondary" />
         </LinearLayout>
 
-        <!-- Bottom Navigation Bar (VIDEO | MUSIC | VAULT | ME) -->
+        <View
+            android:id="@+id/dividerBottomNav"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/border_subtle" />
+
+        <!-- Bottom Navigation Bar (VIDEO | MUSIC | DOWNLOAD | ME) -->
         <LinearLayout
             android:id="@+id/layoutBottomNav"
             android:layout_width="match_parent"
@@ -1710,8 +1947,8 @@
             android:clickable="true"
             android:focusable="true">
 
-            <SurfaceView
-                android:id="@+id/surfaceVideo"
+            <TextureView
+                android:id="@+id/textureVideo"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:layout_gravity="center" />

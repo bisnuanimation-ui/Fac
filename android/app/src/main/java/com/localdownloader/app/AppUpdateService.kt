@@ -10,8 +10,6 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import androidx.core.content.FileProvider
-import com.localdownloader.app.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,30 +27,33 @@ class AppUpdateService : Service() {
         const val ACTION_DOWNLOAD_UPDATE = "com.localdownloader.app.ACTION_DOWNLOAD_UPDATE"
         const val EXTRA_APK_URL = "extra_apk_url"
         const val EXTRA_VERSION_LABEL = "extra_version_label"
+        const val EXTRA_VERSION_CODE = "extra_version_code"
 
         private const val PROGRESS_NOTIF_ID = 5002
-        private const val INSTALL_READY_NOTIF_ID = 5003
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient = OkHttpClient.Builder()
         .followRedirects(true)
         .followSslRedirects(true)
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         .build()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action != ACTION_DOWNLOAD_UPDATE) {
+            AppUpdateManager.setDownloadInProgress(applicationContext, false)
             stopSelf(startId)
             return START_NOT_STICKY
         }
 
         val apkUrl = intent.getStringExtra(EXTRA_APK_URL).orEmpty()
         val versionLabel = intent.getStringExtra(EXTRA_VERSION_LABEL).orEmpty().ifBlank { "latest" }
+        val versionCode = intent.getLongExtra(EXTRA_VERSION_CODE, 0L)
         if (!apkUrl.startsWith("https://")) {
+            AppUpdateManager.setDownloadInProgress(applicationContext, false)
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -84,10 +85,22 @@ class AppUpdateService : Service() {
             startForeground(PROGRESS_NOTIF_ID, startNotif)
         }
 
+        AppUpdateManager.setDownloadInProgress(applicationContext, true)
+        AppUpdateManager.sendUpdateStateBroadcast(
+            context = applicationContext,
+            state = "downloading",
+            progress = 0,
+            versionCode = versionCode,
+            versionLabel = versionLabel
+        )
+
         serviceScope.launch {
+            var partFile: File? = null
             try {
                 val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+                partFile = File(updatesDir, "local-downloader-update.apk.part")
                 val apkFile = File(updatesDir, "local-downloader-update.apk")
+                if (partFile.exists()) partFile.delete()
 
                 val req = Request.Builder()
                     .url(apkUrl)
@@ -102,7 +115,7 @@ class AppUpdateService : Service() {
                     val total = body.contentLength()
 
                     body.byteStream().use { input ->
-                        FileOutputStream(apkFile).use { output ->
+                        FileOutputStream(partFile).use { output ->
                             val buffer = ByteArray(64 * 1024)
                             var read: Int
                             var downloaded = 0L
@@ -128,70 +141,112 @@ class AppUpdateService : Service() {
                                             .setSilent(true)
                                             .build()
                                         manager?.notify(PROGRESS_NOTIF_ID, progressNotif)
+                                        AppUpdateManager.sendUpdateStateBroadcast(
+                                            context = applicationContext,
+                                            state = "downloading",
+                                            progress = pct,
+                                            versionCode = versionCode,
+                                            versionLabel = versionLabel
+                                        )
                                     }
                                 }
                             }
+                            output.flush()
+                            try { output.fd.sync() } catch (_: Exception) {}
                         }
                     }
                 }
 
-                if (!apkFile.exists() || apkFile.length() < 512 * 1024L) {
-                    throw IllegalStateException("Update package is incomplete.")
+                if (apkFile.exists()) apkFile.delete()
+                if (!partFile.renameTo(apkFile)) {
+                    partFile.copyTo(apkFile, overwrite = true)
+                    partFile.delete()
                 }
 
-                val apkUri = FileProvider.getUriForFile(
-                    applicationContext,
-                    "$packageName.fileprovider",
-                    apkFile
+                val validatedInfo = AppUpdateManager.validateUpdateApk(applicationContext, apkFile)
+                    ?: run {
+                        try { apkFile.delete() } catch (_: Exception) {}
+                        throw IllegalStateException("Update package is invalid or incomplete.")
+                    }
+
+                val resolvedVerCode = if (versionCode > 0L) {
+                    versionCode
+                } else {
+                    AppUpdateManager.getArchiveVersionCode(validatedInfo)
+                }
+
+                AppUpdateManager.markApkReady(
+                    context = applicationContext,
+                    versionCode = resolvedVerCode,
+                    versionLabel = versionLabel,
+                    apkPath = apkFile.absolutePath
                 )
 
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(apkUri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                // Always route through MainActivity so Android 10+ BAL rules and Unknown Apps permission prompt work smoothly
+                val openInstallerUiIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(AppUpdateManager.EXTRA_OPEN_INSTALL_FROM_NOTIF, true)
+                    putExtra(AppUpdateManager.EXTRA_APK_PATH, apkFile.absolutePath)
+                    putExtra(AppUpdateManager.EXTRA_VERSION_CODE, resolvedVerCode)
+                    putExtra(AppUpdateManager.EXTRA_VERSION_LABEL, versionLabel)
                 }
 
-                // Always post a tap-to-install notification (handles Android 10+ background restrictions)
                 val installPendingIntent = PendingIntent.getActivity(
                     applicationContext,
-                    INSTALL_READY_NOTIF_ID,
-                    installIntent,
+                    AppUpdateManager.INSTALL_READY_NOTIF_ID,
+                    openInstallerUiIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
 
                 val readyNotif = NotificationCompat.Builder(
                     this@AppUpdateService,
-                    LocalDownloaderApp.DOWNLOAD_CHANNEL_ID
+                    LocalDownloaderApp.UPDATES_CHANNEL_ID
                 )
                     .setSmallIcon(R.drawable.ic_download_bubble)
                     .setLargeIcon(logo)
                     .setContentTitle("Update ready ($versionLabel)")
-                    .setContentText("Tap here to install the new version.")
+                    .setContentText("Tap Install to update local downloader now.")
                     .setContentIntent(installPendingIntent)
                     .addAction(R.drawable.ic_download_bubble, "Install", installPendingIntent)
                     .setAutoCancel(true)
-                    .setSilent(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .build()
-                manager?.notify(INSTALL_READY_NOTIF_ID, readyNotif)
+                manager?.notify(AppUpdateManager.INSTALL_READY_NOTIF_ID, readyNotif)
 
-                // Best-effort launch installer immediately
-                try {
-                    startActivity(installIntent)
-                } catch (_: Exception) {
-                    // User can tap the ready notification above
-                }
+                AppUpdateManager.sendUpdateStateBroadcast(
+                    context = applicationContext,
+                    state = "ready",
+                    progress = 100,
+                    versionCode = resolvedVerCode,
+                    versionLabel = versionLabel,
+                    apkPath = apkFile.absolutePath
+                )
             } catch (e: Exception) {
+                try { partFile?.delete() } catch (_: Exception) {}
+                AppUpdateManager.setDownloadInProgress(applicationContext, false)
+
+                val errMsg = e.localizedMessage?.take(120) ?: "Please try again later."
                 val errNotif = NotificationCompat.Builder(
                     this@AppUpdateService,
-                    LocalDownloaderApp.DOWNLOAD_CHANNEL_ID
+                    LocalDownloaderApp.UPDATES_CHANNEL_ID
                 )
                     .setSmallIcon(android.R.drawable.stat_notify_error)
                     .setLargeIcon(logo)
-                    .setContentTitle("Update failed")
-                    .setContentText(e.localizedMessage?.take(120) ?: "Please try again later.")
+                    .setContentTitle("Update download failed")
+                    .setContentText(errMsg)
                     .setAutoCancel(true)
-                    .setSilent(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .build()
                 manager?.notify((System.currentTimeMillis() and 0xFFFF).toInt(), errNotif)
+
+                AppUpdateManager.sendUpdateStateBroadcast(
+                    context = applicationContext,
+                    state = "error",
+                    progress = 0,
+                    versionCode = versionCode,
+                    versionLabel = versionLabel,
+                    errorMessage = errMsg
+                )
             } finally {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf(startId)

@@ -51,6 +51,7 @@ jobs:
       - name: Build Debug APK
         working-directory: android
         run: |
+          keytool -list -keystore app/app-signing.p12 -storetype PKCS12 -storepass localdownloader123
           gradle assembleDebug --no-daemon \
             -PappVersionCode=${{ steps.version.outputs.code }} \
             -PappVersionName=${{ steps.version.outputs.name }}

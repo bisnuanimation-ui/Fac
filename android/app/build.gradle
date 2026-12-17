@@ -19,13 +19,25 @@ android {
         }
     }
 
+    signingConfigs {
+        appSigning {
+            storeFile file('app-signing.p12')
+            storePassword 'localdownloader123'
+            keyAlias 'localdownloader'
+            keyPassword 'localdownloader123'
+            storeType 'PKCS12'
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.appSigning
         }
         debug {
             minifyEnabled false
+            signingConfig signingConfigs.appSigning
         }
     }
 

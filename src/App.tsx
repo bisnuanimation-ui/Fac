@@ -183,28 +183,13 @@ const APP_LOGO_SRC = '/app-logo.jpg';
 const SIGNED_PHONE_KEY = 'local_downloader_signed_phone_v1';
 const PERMISSIONS_DONE_KEY = 'local_downloader_permissions_v1';
 const THEME_STORAGE_KEY = 'local_downloader_theme_v1';
+const CUSTOM_THEME_PHOTO_KEY = 'local_downloader_custom_theme_photo_v1';
 const VAULT_PIN_KEY = 'local_downloader_vault_pin_v1';
 const RECENT_IDS_KEY = 'local_downloader_recent_ids_v1';
 const FAVORITES_KEY = 'local_downloader_favorites_v1';
 const RESUME_POS_KEY = 'local_downloader_resume_v1';
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const EQ_PRESETS = ['Normal', 'Bass Boost', 'Pop', 'Rock', 'Vocal'] as const;
-
-function FacebookIcon({className = 'w-5 h-5'}: {className?: string}) {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M22 12.06C22 6.5 17.52 2 12 2S2 6.5 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.84c0-2.52 1.49-3.91 3.78-3.91 1.09 0 2.24.2 2.24.2v2.47h-1.26c-1.24 0-1.63.78-1.63 1.57v1.89h2.78l-.45 2.91h-2.33V22c4.78-.76 8.44-4.92 8.44-9.94Z" />
-    </svg>
-  );
-}
-
-function TelegramIcon({className = 'w-5 h-5'}: {className?: string}) {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M21.94 4.62c.25-1.1-.45-1.56-1.36-1.21L3.1 10.17c-1.19.47-1.17 1.14-.22 1.43l4.48 1.4 10.4-6.56c.49-.3.94-.13.57.19L9.9 14.23l-.33 4.63c.47 0 .68-.22.95-.47l2.27-2.2 4.72 3.49c.87.48 1.49.23 1.7-.8l3.08-14.26h-.35Z" />
-    </svg>
-  );
-}
 
 function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '00:00';
@@ -394,12 +379,12 @@ export default function App() {
   const folderInputRef = useRef<HTMLInputElement>(null);
   const vaultInputRef = useRef<HTMLInputElement>(null);
   const subtitleInputRef = useRef<HTMLInputElement>(null);
+  const customThemeInputRef = useRef<HTMLInputElement>(null);
   const playerOverlayRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const previewVideoRef = useRef<HTMLVideoElement>(null);
   const itemsRef = useRef<LocalMediaItem[]>([]);
 
-  // Theme state
+  // Theme & Custom Photo Wallpaper state
   const [themeId, setThemeId] = useState<string>(() => {
     try {
       return window.localStorage.getItem(THEME_STORAGE_KEY) || 'playit-dark';
@@ -407,7 +392,28 @@ export default function App() {
       return 'playit-dark';
     }
   });
+  const [customThemePhoto, setCustomThemePhoto] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem(CUSTOM_THEME_PHOTO_KEY);
+    } catch {
+      return null;
+    }
+  });
   const theme = useMemo(() => APP_THEMES.find((t) => t.id === themeId) ?? APP_THEMES[0], [themeId]);
+  const shellBackgroundStyle = useMemo(
+    () =>
+      customThemePhoto
+        ? {
+            backgroundColor: theme.bg,
+            backgroundImage: `linear-gradient(rgba(10, 12, 16, 0.72), rgba(10, 12, 16, 0.80)), url(${customThemePhoto})`,
+            backgroundSize: 'cover',
+            backgroundPosition: 'center',
+            backgroundAttachment: 'fixed' as const,
+            color: '#FFFFFF',
+          }
+        : {backgroundColor: theme.bg, color: theme.text},
+    [customThemePhoto, theme.bg, theme.text],
+  );
 
   const [remoteSettings, setRemoteSettings] = useState<AppRemoteSettings>(DEFAULT_REMOTE_SETTINGS);
 
@@ -740,14 +746,23 @@ export default function App() {
         return next;
       });
 
-      window.setTimeout(() => {
-        const el = videoRef.current;
-        if (!el) return;
+      const el = videoRef.current;
+      if (el) {
+        if (el.getAttribute('src') !== target.objectUrl) {
+          el.src = target.objectUrl;
+          el.load();
+        }
         el.playbackRate = playbackSpeed;
         el.muted = isMuted;
-        el.currentTime = resumeAt;
+        if (resumeAt > 0) {
+          try {
+            el.currentTime = resumeAt;
+          } catch {
+            // Seek will apply after metadata load if needed
+          }
+        }
         void el.play().catch(() => {});
-      }, 45);
+      }
     },
     [isMuted, playbackSpeed, resumePositions],
   );
@@ -988,8 +1003,39 @@ export default function App() {
     }
   }
 
+  function handleCustomThemePhotoUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new window.Image();
+      img.onload = () => {
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height, 1));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        try {
+          window.localStorage.setItem(CUSTOM_THEME_PHOTO_KEY, dataUrl);
+        } catch {
+          showToast('Image too large to store permanently; applied for this session.');
+        }
+        setCustomThemePhoto(dataUrl);
+        showToast('Custom photo wallpaper applied!');
+      };
+      img.onerror = () => showToast('Could not read selected image.');
+      if (typeof reader.result === 'string') img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
   function handleClipSnapshot() {
-    const vid = previewVideoRef.current ?? videoRef.current;
+    const vid = videoRef.current;
     if (!vid || !currentItem || currentItem.isAudioOnly) {
       showToast('Play a video frame to capture snapshot.');
       return;
@@ -1190,7 +1236,7 @@ export default function App() {
   }
 
   async function handleTogglePip() {
-    const vid = previewVideoRef.current ?? videoRef.current;
+    const vid = videoRef.current;
     if (!vid || !currentItem || currentItem.isAudioOnly) return;
     if (document.pictureInPictureEnabled) {
       try {
@@ -1210,7 +1256,7 @@ export default function App() {
         await navigator.share({title, text: `Try ${title}`, url});
       } else if (navigator.clipboard) {
         await navigator.clipboard.writeText(url);
-        showToast('Share link copied to clipboard. VIP Unlocked!');
+        showToast('Share link copied to clipboard.');
       }
     } catch {
       showToast('Share link ready.');
@@ -1331,12 +1377,7 @@ export default function App() {
               className="w-11 h-11 rounded-xl object-cover border border-white/10 cursor-pointer"
             />
             <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-[19px] font-bold tracking-tight">local downloader</h1>
-                <span className="px-1.5 py-0.5 rounded bg-[#E6C573] text-[#2A1F05] text-[10px] font-bold">
-                  VIP
-                </span>
-              </div>
+              <h1 className="text-[19px] font-bold tracking-tight">local downloader</h1>
               <p style={{color: theme.muted}} className="text-[12px]">
                 HD Video Player · Music · Secret Vault
               </p>
@@ -1664,7 +1705,7 @@ export default function App() {
 
   return (
     <div
-      style={{backgroundColor: theme.bg, color: theme.text}}
+      style={shellBackgroundStyle}
       className="min-h-[100dvh] w-full flex flex-col pb-[74px]"
     >
       {/* Hidden Input Elements */}
@@ -1700,97 +1741,23 @@ export default function App() {
         onChange={(e) => void handleSubtitlePick(e)}
         className="hidden"
       />
-
-      {/* Master Media Playback Controller */}
-      <video
-        ref={videoRef}
-        src={currentItem?.objectUrl}
-        playsInline
-        onPlay={() => setIsPlaying(true)}
-        onPause={() => setIsPlaying(false)}
-        onTimeUpdate={(e) => {
-          const t = e.currentTarget.currentTime;
-          setCurrentTime(t);
-          if (abStart !== null && abEnd !== null && t >= abEnd) {
-            e.currentTarget.currentTime = abStart;
-          }
-          if (currentItem && t > 2 && Math.floor(t) % 3 === 0) {
-            setResumePositions((prev) => {
-              const next = {...prev, [currentItem.title]: Math.floor(t)};
-              try {
-                window.localStorage.setItem(RESUME_POS_KEY, JSON.stringify(next));
-              } catch {
-                // Ignore
-              }
-              return next;
-            });
-          }
-        }}
-        onLoadedMetadata={(e) => {
-          if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
-        }}
-        onEnded={() => {
-          if (loopMode === 'repeat1' && videoRef.current) {
-            videoRef.current.currentTime = 0;
-            void videoRef.current.play().catch(() => {});
-          } else if (loopMode === 'shuffle' && items.length > 1) {
-            const rand = Math.floor(Math.random() * items.length);
-            playAtIndex(rand, false, true);
-          } else if (loopMode === 'loopAll' && items.length > 1) {
-            playAtIndex((currentIndex + 1) % items.length, false, true);
-          } else {
-            setIsPlaying(false);
-          }
-        }}
+      <input
+        ref={customThemeInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleCustomThemePhotoUpload}
         className="hidden"
       />
 
-      {/* Top App Bar (PLAYit style, Search COMPLETELY REMOVED per requirement) */}
+      {/* Clean Top App Bar (Logo + Title ONLY — No VIP, No Clean/Download/FB/TG, No Search) */}
       <header className="w-full max-w-[960px] mx-auto px-4 pt-3 pb-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[20px] font-bold tracking-tight truncate">local downloader</span>
-          <span className="px-1.5 py-0.5 rounded bg-[#E6C573] text-[#2B1F05] text-[10px] font-extrabold shrink-0">
-            VIP
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={handleCleanJunk}
-            aria-label="Clean cache and junk"
-            title="Clean junk"
-            className="w-10 h-10 rounded-full flex items-center justify-center text-[#EF4444] hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-[18px] h-[18px]" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setDownloadsModalOpen(true)}
-            aria-label="Downloads and open media"
-            title="Downloads / Open media"
-            className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            <Download className="w-[18px] h-[18px]" />
-          </button>
-          <a
-            href={remoteSettings.facebookUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Facebook"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[#3B82F6] hover:bg-white/10 transition-colors"
-          >
-            <FacebookIcon className="w-[18px] h-[18px]" />
-          </a>
-          <a
-            href={remoteSettings.telegramUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Telegram"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[#38BDF8] hover:bg-white/10 transition-colors"
-          >
-            <TelegramIcon className="w-[18px] h-[18px]" />
-          </a>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src={APP_LOGO_SRC}
+            alt="local downloader"
+            className="w-[30px] h-[30px] rounded-lg object-cover border border-white/10 shrink-0"
+          />
+          <span className="text-[19px] font-bold tracking-tight truncate">local downloader</span>
         </div>
       </header>
 
@@ -2591,9 +2558,6 @@ export default function App() {
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <span className="px-2.5 py-1 rounded-lg bg-[#E6C573] text-[#2A1F05] text-[11px] font-extrabold">
-                VIP
-              </span>
               <button
                 type="button"
                 onClick={handlePhoneLogout}
@@ -2705,6 +2669,45 @@ export default function App() {
                   <X className="w-4 h-4" />
                 </button>
               </div>
+
+              {/* Custom Photo Wallpaper Upload */}
+              <div className="flex items-center gap-2 mb-3">
+                {customThemePhoto && (
+                  <img
+                    src={customThemePhoto}
+                    alt="Selected wallpaper"
+                    style={{borderColor: theme.accent}}
+                    className="w-10 h-10 rounded-lg object-cover border-2 shrink-0"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => customThemeInputRef.current?.click()}
+                  style={{backgroundColor: theme.accent, color: theme.accentText}}
+                  className="flex-1 min-h-[40px] px-3 rounded-xl text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ImageIcon className="w-4 h-4" />
+                  Upload Your Photo
+                </button>
+                {customThemePhoto && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomThemePhoto(null);
+                      try {
+                        window.localStorage.removeItem(CUSTOM_THEME_PHOTO_KEY);
+                      } catch {
+                        // Ignore
+                      }
+                      showToast('Photo wallpaper removed.');
+                    }}
+                    className="min-h-[40px] px-3 rounded-xl border border-[#EF4444]/60 text-[#EF4444] text-[12px] font-semibold cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {APP_THEMES.map((t) => {
                   const active = t.id === theme.id;
@@ -2774,12 +2777,12 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => void handleShareAppOrItem('local downloader VIP')}
+              onClick={() => void handleShareAppOrItem('local downloader')}
               className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
             >
               <div className="flex items-center gap-3">
-                <Share2 style={{color: '#E6C573'}} className="w-4 h-4" />
-                <span className="text-[14px] font-medium">Share to get VIP</span>
+                <Share2 style={{color: theme.accent}} className="w-4 h-4" />
+                <span className="text-[14px] font-medium">Share App</span>
               </div>
               <ChevronRight className="w-4 h-4 opacity-50" />
             </button>
@@ -2931,105 +2934,163 @@ export default function App() {
         })}
       </nav>
 
-      {/* Full Expanded PLAYit Video & Vinyl Audio Player Overlay (Tap video to toggle clean fullscreen controls) */}
-      {playerExpanded && currentItem && (
-        <div
-          ref={playerOverlayRef}
-          className="fixed inset-0 z-50 bg-black text-white relative overflow-hidden"
-        >
-          {/* Top Bar */}
-          {!playerLocked && (playerControlsVisible || currentItem.isAudioOnly || screenOffMode) && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="absolute top-0 left-0 right-0 px-3 py-2.5 flex items-center justify-between gap-1.5 bg-black/75 backdrop-blur-sm z-20"
+      {/* Single Always-Mounted Player Overlay & Master Video Viewport (Zero frame desync, reliable fullscreen/mobile playback) */}
+      <div
+        ref={playerOverlayRef}
+        className={
+          playerExpanded && currentItem
+            ? 'fixed inset-0 z-50 bg-black text-white overflow-hidden'
+            : 'fixed -left-[9999px] top-0 w-px h-px opacity-0 pointer-events-none overflow-hidden'
+        }
+      >
+        {/* Top Bar */}
+        {playerExpanded && currentItem && !playerLocked && (playerControlsVisible || currentItem.isAudioOnly || screenOffMode) && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-0 left-0 right-0 px-3 py-2.5 flex items-center justify-between gap-1.5 bg-black/75 backdrop-blur-sm z-20"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setIsFullscreen(false);
+                setPlayerControlsVisible(true);
+                setPlayerExpanded(false);
+              }}
+              aria-label="Back"
+              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer shrink-0"
             >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <p className="flex-1 text-[14px] font-semibold truncate">{currentItem.title}</p>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setHdrEnabled((v) => !v)}
+                style={hdrEnabled ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
+                className="h-8 px-2 rounded-lg bg-white/10 text-[11px] font-bold cursor-pointer"
+              >
+                HDR
+              </button>
               <button
                 type="button"
                 onClick={() => {
-                  setIsFullscreen(false);
-                  setPlayerControlsVisible(true);
-                  setPlayerExpanded(false);
+                  if (subtitleCues.length > 0) {
+                    setSubtitleCues([]);
+                    setSubtitleName(null);
+                    showToast('Subtitles turned off.');
+                  } else {
+                    subtitleInputRef.current?.click();
+                  }
                 }}
-                aria-label="Back"
-                className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer shrink-0"
+                style={subtitleCues.length > 0 ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
+                aria-label="Subtitles"
+                title={subtitleName || 'Load subtitles (.vtt / .srt)'}
+                className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
               >
-                <ArrowLeft className="w-5 h-5" />
+                <Subtitles className="w-4 h-4" />
               </button>
-              <p className="flex-1 text-[14px] font-semibold truncate">{currentItem.title}</p>
-
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setHdrEnabled((v) => !v)}
-                  style={hdrEnabled ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
-                  className="h-8 px-2 rounded-lg bg-white/10 text-[11px] font-bold cursor-pointer"
-                >
-                  HDR
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (subtitleCues.length > 0) {
-                      setSubtitleCues([]);
-                      setSubtitleName(null);
-                      showToast('Subtitles turned off.');
-                    } else {
-                      subtitleInputRef.current?.click();
-                    }
-                  }}
-                  style={subtitleCues.length > 0 ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
-                  aria-label="Subtitles"
-                  title={subtitleName || 'Load subtitles (.vtt / .srt)'}
-                  className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
-                >
-                  <Subtitles className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScreenOffMode((v) => !v);
-                    setPlayerControlsVisible(true);
-                  }}
-                  style={screenOffMode ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
-                  aria-label="Vinyl Audio Mode"
-                  className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
-                >
-                  <Headphones className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQueueOpen(true)}
-                  aria-label="Queue"
-                  className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
-                >
-                  <ListVideo className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMoreToolsOpen(true)}
-                  aria-label="More player tools"
-                  className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
-                >
-                  <MoreVertical className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Center Fullscreen Viewport (Tap anywhere on video to hide/show all controls) */}
-          <div
-            onClick={() => {
-              if (currentItem.isAudioOnly || screenOffMode) return;
-              setPlayerControlsVisible((v) => !v);
-            }}
-            className="w-full h-full relative flex items-center justify-center bg-black overflow-hidden cursor-pointer"
-          >
-            {currentItem.isAudioOnly || screenOffMode ? (
-              /* PLAYit Vinyl Audio Stage */
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="flex flex-col items-center text-center p-6 max-w-[380px] cursor-default"
+              <button
+                type="button"
+                onClick={() => {
+                  setScreenOffMode((v) => !v);
+                  setPlayerControlsVisible(true);
+                }}
+                style={screenOffMode ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
+                aria-label="Vinyl Audio Mode"
+                className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
               >
+                <Headphones className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setQueueOpen(true)}
+                aria-label="Queue"
+                className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
+              >
+                <ListVideo className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setMoreToolsOpen(true)}
+                aria-label="More player tools"
+                className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Center Fullscreen Viewport (Tap anywhere on video to hide/show all controls) */}
+        <div
+          onClick={() => {
+            if (!playerExpanded || !currentItem || currentItem.isAudioOnly || screenOffMode) return;
+            setPlayerControlsVisible((v) => !v);
+          }}
+          className="w-full h-full relative flex items-center justify-center bg-black overflow-hidden cursor-pointer"
+        >
+          {/* Single Persistent Master <video> Element */}
+          <video
+            ref={videoRef}
+            src={currentItem?.objectUrl}
+            playsInline
+            preload="auto"
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onTimeUpdate={(e) => {
+              const t = e.currentTarget.currentTime;
+              setCurrentTime(t);
+              if (abStart !== null && abEnd !== null && t >= abEnd) {
+                e.currentTarget.currentTime = abStart;
+              }
+              if (currentItem && t > 2 && Math.floor(t) % 3 === 0) {
+                setResumePositions((prev) => {
+                  const next = {...prev, [currentItem.title]: Math.floor(t)};
+                  try {
+                    window.localStorage.setItem(RESUME_POS_KEY, JSON.stringify(next));
+                  } catch {
+                    // Ignore
+                  }
+                  return next;
+                });
+              }
+            }}
+            onLoadedMetadata={(e) => {
+              if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
+            }}
+            onEnded={() => {
+              if (loopMode === 'repeat1' && videoRef.current) {
+                videoRef.current.currentTime = 0;
+                void videoRef.current.play().catch(() => {});
+              } else if (loopMode === 'shuffle' && items.length > 1) {
+                const rand = Math.floor(Math.random() * items.length);
+                playAtIndex(rand, false, true);
+              } else if (loopMode === 'loopAll' && items.length > 1) {
+                playAtIndex((currentIndex + 1) % items.length, false, true);
+              } else {
+                setIsPlaying(false);
+              }
+            }}
+            style={{
+              filter: `brightness(${brightness}%) ${hdrEnabled ? 'contrast(1.18) saturate(1.22)' : ''}`,
+            }}
+            className={`transition-all ${
+              !playerExpanded || !currentItem || currentItem.isAudioOnly || screenOffMode
+                ? 'w-px h-px opacity-0 pointer-events-none'
+                : compactScreen
+                  ? 'w-[72%] max-h-[58%] rounded-xl border border-white/15'
+                  : 'w-full h-full'
+            } ${fillScale ? 'object-cover' : 'object-contain'} ${mirrorMode ? '-scale-x-100' : ''}`}
+          />
+
+          {playerExpanded && currentItem && (currentItem.isAudioOnly || screenOffMode) ? (
+            /* PLAYit Vinyl Audio Stage */
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute inset-0 z-10 flex items-center justify-center bg-[#0B0C0E]"
+            >
+              <div className="flex flex-col items-center text-center p-6 max-w-[380px] cursor-default">
                 <div className="w-36 h-36 rounded-full bg-[#18191E] border-4 border-white/10 shadow-2xl flex items-center justify-center mb-5 relative">
                   <Disc3
                     style={{color: theme.accent}}
@@ -3082,44 +3143,21 @@ export default function App() {
                   </button>
                 </div>
               </div>
-            ) : (
-              <>
-                <video
-                  ref={(el) => {
-                    previewVideoRef.current = el;
-                    if (el && videoRef.current && Math.abs(el.currentTime - videoRef.current.currentTime) > 0.4) {
-                      el.currentTime = videoRef.current.currentTime;
-                    }
-                    if (el) {
-                      el.playbackRate = playbackSpeed;
-                      if (isPlaying && el.paused) void el.play().catch(() => {});
-                      if (!isPlaying && !el.paused) el.pause();
-                    }
-                  }}
-                  src={currentItem.objectUrl}
-                  muted
-                  playsInline
-                  autoPlay
-                  style={{
-                    filter: `brightness(${brightness}%) ${hdrEnabled ? 'contrast(1.18) saturate(1.22)' : ''}`,
-                  }}
-                  className={`transition-all ${
-                    compactScreen ? 'w-[72%] max-h-[58%] rounded-xl border border-white/15' : 'w-full h-full'
-                  } ${fillScale ? 'object-cover' : 'object-contain'} ${mirrorMode ? '-scale-x-100' : ''}`}
-                />
+            </div>
+          ) : playerExpanded && currentItem ? (
+            <>
+              {nightMode && <div className="pointer-events-none absolute inset-0 bg-[#F59E0B]/15 mix-blend-multiply" />}
 
-                {nightMode && <div className="pointer-events-none absolute inset-0 bg-[#F59E0B]/15 mix-blend-multiply" />}
+              {activeSubtitleText && (
+                <div className="pointer-events-none absolute bottom-24 left-4 right-4 text-center">
+                  <span className="inline-block bg-black/75 text-white px-3 py-1.5 rounded-lg text-[13px] whitespace-pre-line">
+                    {activeSubtitleText}
+                  </span>
+                </div>
+              )}
 
-                {activeSubtitleText && (
-                  <div className="pointer-events-none absolute bottom-24 left-4 right-4 text-center">
-                    <span className="inline-block bg-black/75 text-white px-3 py-1.5 rounded-lg text-[13px] whitespace-pre-line">
-                      {activeSubtitleText}
-                    </span>
-                  </div>
-                )}
-
-                {/* Left Floating Viewport Controls: Mute + Lock */}
-                {!playerLocked ? (
+              {/* Left Floating Viewport Controls: Mute + Lock */}
+              {!playerLocked ? (
                   playerControlsVisible && (
                     <div
                       onClick={(e) => e.stopPropagation()}
@@ -3187,10 +3225,10 @@ export default function App() {
                   </div>
                 )}
               </>
-            )}
+            ) : null}
 
             {/* Resume Banner */}
-            {resumeBannerSec !== null && !playerLocked && playerControlsVisible && (
+            {playerExpanded && currentItem && resumeBannerSec !== null && !playerLocked && playerControlsVisible && (
               <div
                 onClick={(e) => e.stopPropagation()}
                 className="absolute bottom-28 left-3 right-3 sm:left-auto sm:right-auto bg-black/85 border border-white/15 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3 z-20"
@@ -3215,7 +3253,7 @@ export default function App() {
           </div>
 
           {/* Bottom PLAYit Transport Controls */}
-          {!playerLocked && (playerControlsVisible || currentItem.isAudioOnly || screenOffMode) && (
+          {playerExpanded && currentItem && !playerLocked && (playerControlsVisible || currentItem.isAudioOnly || screenOffMode) && (
             <div
               onClick={(e) => e.stopPropagation()}
               className="absolute bottom-0 left-0 right-0 z-20 p-3.5 bg-[#121317]/90 backdrop-blur-sm border-t border-white/10"
@@ -3308,7 +3346,7 @@ export default function App() {
           )}
 
           {/* Player Queue Drawer */}
-          {queueOpen && (
+          {playerExpanded && currentItem && queueOpen && (
             <div className="fixed inset-0 z-50 bg-black/75 flex items-end justify-center">
               <div className="w-full max-w-[540px] max-h-[70dvh] bg-[#16171A] border-t border-white/15 rounded-t-2xl flex flex-col overflow-hidden">
                 <div className="p-4 border-b border-white/10 flex items-center justify-between">
@@ -3349,7 +3387,7 @@ export default function App() {
           )}
 
           {/* More Tools Bottom Sheet */}
-          {moreToolsOpen && (
+          {playerExpanded && currentItem && moreToolsOpen && (
             <div className="fixed inset-0 z-50 bg-black/75 flex items-end justify-center">
               <div className="w-full max-w-[560px] max-h-[82dvh] bg-[#16171A] border-t border-white/15 rounded-t-2xl p-4 flex flex-col gap-4 overflow-y-auto">
                 <div className="flex items-center justify-between">
@@ -3509,8 +3547,7 @@ export default function App() {
               </div>
             </div>
           )}
-        </div>
-      )}
+      </div>
 
       {/* Downloads / Open Media Modal */}
       {downloadsModalOpen && (
@@ -3777,7 +3814,7 @@ export default function App() {
                 rel="noopener noreferrer"
                 className="min-h-[42px] rounded-xl bg-[#38BDF8]/15 text-[#38BDF8] text-[13px] font-semibold flex items-center justify-center gap-1.5"
               >
-                <TelegramIcon className="w-4 h-4" /> Telegram
+                <Share2 className="w-4 h-4" /> Telegram
               </a>
               <a
                 href={remoteSettings.facebookUrl}
@@ -3785,7 +3822,7 @@ export default function App() {
                 rel="noopener noreferrer"
                 className="min-h-[42px] rounded-xl bg-[#3B82F6]/15 text-[#3B82F6] text-[13px] font-semibold flex items-center justify-center gap-1.5"
               >
-                <FacebookIcon className="w-4 h-4" /> Facebook
+                <Info className="w-4 h-4" /> Community
               </a>
             </div>
           </div>
