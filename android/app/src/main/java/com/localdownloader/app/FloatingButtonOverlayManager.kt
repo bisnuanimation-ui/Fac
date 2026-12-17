@@ -33,12 +33,20 @@ class FloatingButtonOverlayManager(
     private var isShowing = false
     private var currentSourcePackage: String? = null
 
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
+    }
+
     fun show(sourcePackage: String, anchorX: Int? = null, anchorY: Int? = null) {
         currentSourcePackage = sourcePackage
-        mainHandler.post {
+        runOnMain {
             val isAccessibilityOverlay = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 &&
                 context is android.accessibilityservice.AccessibilityService
-            if (!isAccessibilityOverlay && !canDrawOverlays()) return@post
+            if (!isAccessibilityOverlay && !canDrawOverlays()) return@runOnMain
 
             val density = context.resources.displayMetrics.density
             val screenW = context.resources.displayMetrics.widthPixels
@@ -65,7 +73,7 @@ class FloatingButtonOverlayManager(
                 val gravityChanged = params.gravity != targetGravity
                 val dx = kotlin.math.abs(params.x - targetX)
                 val dy = kotlin.math.abs(params.y - targetY)
-                if (gravityChanged || dx > 40 || dy > 40) {
+                if (gravityChanged || dx > 10 || dy > 10) {
                     params.gravity = targetGravity
                     params.x = targetX
                     params.y = targetY
@@ -78,7 +86,7 @@ class FloatingButtonOverlayManager(
                 if (existing.visibility != View.VISIBLE) {
                     existing.visibility = View.VISIBLE
                 }
-                return@post
+                return@runOnMain
             } else if (existing != null) {
                 try {
                     windowManager?.removeView(existing)
@@ -152,8 +160,8 @@ class FloatingButtonOverlayManager(
     }
 
     fun hide() {
-        mainHandler.post {
-            if (!isShowing) return@post
+        runOnMain {
+            if (!isShowing) return@runOnMain
             overlayView?.visibility = View.GONE
         }
     }

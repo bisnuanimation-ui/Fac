@@ -5,5 +5,5 @@
     android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_service_desc"
-    android:notificationTimeout="150"
+    android:notificationTimeout="20"
     android:settingsActivity="com.localdownloader.app.MainActivity" />

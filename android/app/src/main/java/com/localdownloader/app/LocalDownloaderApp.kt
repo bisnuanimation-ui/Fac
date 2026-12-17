@@ -14,6 +14,7 @@ class LocalDownloaderApp : Application() {
     companion object {
         const val DOWNLOAD_CHANNEL_ID = "local_downloader_channel"
         const val UPDATES_CHANNEL_ID = "local_downloader_updates_channel"
+        const val PLAYBACK_CHANNEL_ID = "local_downloader_playback_channel"
 
         @Volatile
         private var ytdlInitialized = false
@@ -106,6 +107,18 @@ class LocalDownloaderApp : Application() {
                 enableLights(true)
             }
             manager.createNotificationChannel(updatesChannel)
+
+            val playbackChannel = NotificationChannel(
+                PLAYBACK_CHANNEL_ID,
+                "Background Playback",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Controls for background and screen-off audio playback"
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
+            }
+            manager.createNotificationChannel(playbackChannel)
         }
     }
 }

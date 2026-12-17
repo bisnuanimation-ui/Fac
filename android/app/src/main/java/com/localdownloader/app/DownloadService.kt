@@ -240,18 +240,57 @@ class DownloadService : Service() {
                     .build()
                 manager?.notify(saved.displayName.hashCode(), doneNotif)
             } catch (e: Exception) {
-                val errNotif = NotificationCompat.Builder(
+                val errText = e.localizedMessage?.take(140) ?: "Try another link."
+                val isYtBotBlock = errText.contains("verification", ignoreCase = true) ||
+                    errText.contains("not a bot", ignoreCase = true) ||
+                    errText.contains("warp", ignoreCase = true)
+
+                val errBuilder = NotificationCompat.Builder(
                     this@DownloadService,
                     LocalDownloaderApp.DOWNLOAD_CHANNEL_ID
                 )
                     .setSmallIcon(android.R.drawable.stat_notify_error)
                     .setLargeIcon(logo)
                     .setContentTitle("Download failed")
-                    .setContentText(e.localizedMessage?.take(120) ?: "Try another link.")
+                    .setContentText(errText)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(errText))
                     .setAutoCancel(true)
                     .setSilent(true)
-                    .build()
-                manager?.notify((System.currentTimeMillis() and 0xFFFF).toInt(), errNotif)
+
+                if (isYtBotBlock) {
+                    val signInIntent = Intent(this@DownloadService, YouTubeLoginActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    }
+                    val signInPending = PendingIntent.getActivity(
+                        this@DownloadService,
+                        7701,
+                        signInIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    errBuilder.setContentIntent(signInPending)
+                    errBuilder.addAction(
+                        R.drawable.ic_download_bubble,
+                        "Sign in YouTube",
+                        signInPending
+                    )
+                    val warpIntent = packageManager.getLaunchIntentForPackage("com.cloudflare.onedotoneonedotone")
+                    if (warpIntent != null) {
+                        warpIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        val warpPending = PendingIntent.getActivity(
+                            this@DownloadService,
+                            7702,
+                            warpIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        errBuilder.addAction(
+                            R.drawable.ic_download_bubble,
+                            "Open 1.1.1.1",
+                            warpPending
+                        )
+                    }
+                }
+
+                manager?.notify((System.currentTimeMillis() and 0xFFFF).toInt(), errBuilder.build())
             } finally {
                 DownloadHistoryManager.removeActive(downloadId)
                 val remaining = activeDownloads.decrementAndGet()

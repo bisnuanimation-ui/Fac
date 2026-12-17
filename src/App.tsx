@@ -1,73 +1,191 @@
-import {useEffect, useRef, useState, type FormEvent} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent} from 'react';
 import {
-  ArrowDown,
+  ArrowDownUp,
+  ArrowLeft,
+  ArrowLeftRight,
   Bell,
   Check,
-  ClipboardPaste,
-  ExternalLink,
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  Disc3,
+  Download,
+  Eraser,
+  Eye,
+  EyeOff,
   Film,
-  FolderDown,
-  Link2,
+  FolderOpen,
+  HardDrive,
+  Headphones,
+  Heart,
+  History,
+  Image as ImageIcon,
+  Info,
+  ListVideo,
   Loader2,
+  Lock,
+  Maximize2,
+  Minimize2,
+  Moon,
+  MoreVertical,
   Music,
+  Palette,
+  Pause,
+  Phone,
+  PictureInPicture2,
+  Play,
+  Plus,
+  Ratio,
+  Repeat,
+  RotateCcw,
+  Scissors,
+  Settings,
+  Share2,
+  Shield,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Sliders,
+  Square,
+  Subtitles,
+  Sun,
+  Timer,
+  Trash2,
+  Unlock,
+  User,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
+import type {User as FirebaseUser} from 'firebase/auth';
+import {ALL_COUNTRIES, type CountryDialOption} from './countries';
 import {
-  DEFAULT_REMOTE_SETTINGS,
-  fetchAppRemoteSettings,
-  type AppRemoteSettings,
-} from './remoteConfig';
+  ADMIN_EMAIL,
+  ADMIN_SECRET_PIN,
+  deleteAdminPhoneSignup,
+  fetchAdminPhoneSignups,
+  getLocalSignupCache,
+  isAdminPhoneNumber,
+  signInAdminWithGoogle,
+  signOutAdmin,
+  submitPhoneSignup,
+  subscribeToAuth,
+  type PhoneSignupRecord,
+} from './firebase';
+import {DEFAULT_REMOTE_SETTINGS, fetchAppRemoteSettings, type AppRemoteSettings} from './remoteConfig';
+import {deleteVaultItem, listVaultItems, saveVaultItem, type VaultItemRecord} from './vaultStorage';
 
-interface VideoOption {
-  url: string;
-  format: string;
-  label: string;
-  kind?: 'video' | 'audio';
-  resolution?: string;
-  sizeBytes?: number;
-  audioUrl?: string;
-}
-
-interface ProcessResult {
-  title: string;
-  thumbnail: string | null;
-  sourceHost: string;
-  options: VideoOption[];
-}
-
-interface HistoryItem {
+interface LocalMediaItem {
   id: string;
   title: string;
-  filename: string;
-  format: string;
-  kind: 'video' | 'audio';
-  sourceHost: string;
-  sizeBytes?: number;
-  timestamp: number;
+  artistOrMeta: string;
+  file: File;
+  objectUrl: string;
+  thumbnailUrl: string | null;
+  durationSec: number;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  isAudioOnly: boolean;
+  folderName: string;
 }
+
+interface SubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+interface AppThemeConfig {
+  id: string;
+  name: string;
+  bg: string;
+  surface: string;
+  surfaceAlt: string;
+  border: string;
+  text: string;
+  muted: string;
+  accent: string;
+  accentText: string;
+  isLight?: boolean;
+}
+
+type LoopMode = 'once' | 'repeat1' | 'loopAll' | 'shuffle';
+
+const APP_THEMES: AppThemeConfig[] = [
+  {
+    id: 'playit-dark',
+    name: 'PLAYit Dark',
+    bg: '#0D0D0F',
+    surface: '#16171A',
+    surfaceAlt: '#1E2025',
+    border: '#26282E',
+    text: '#FFFFFF',
+    muted: '#9BA0A8',
+    accent: '#00D65B',
+    accentText: '#071B0E',
+  },
+  {
+    id: 'amoled-emerald',
+    name: 'AMOLED Emerald',
+    bg: '#000000',
+    surface: '#111214',
+    surfaceAlt: '#1A1C20',
+    border: '#23262C',
+    text: '#FFFFFF',
+    muted: '#8E939D',
+    accent: '#10B981',
+    accentText: '#041C13',
+  },
+  {
+    id: 'midnight-blue',
+    name: 'Midnight Blue',
+    bg: '#0B1120',
+    surface: '#121B2E',
+    surfaceAlt: '#19243D',
+    border: '#253352',
+    text: '#F8FAFC',
+    muted: '#94A3B8',
+    accent: '#3B82F6',
+    accentText: '#FFFFFF',
+  },
+  {
+    id: 'royal-crimson',
+    name: 'Royal Crimson',
+    bg: '#110B0E',
+    surface: '#1B1217',
+    surfaceAlt: '#261920',
+    border: '#38242E',
+    text: '#FFF5F7',
+    muted: '#B49AA6',
+    accent: '#F43F5E',
+    accentText: '#FFFFFF',
+  },
+  {
+    id: 'classic-light',
+    name: 'Classic Light',
+    bg: '#F7F7F5',
+    surface: '#FFFFFF',
+    surfaceAlt: '#F0F0EC',
+    border: '#E4E4DF',
+    text: '#111111',
+    muted: '#666662',
+    accent: '#111111',
+    accentText: '#FFFFFF',
+    isLight: true,
+  },
+];
 
 const APP_LOGO_SRC = '/app-logo.jpg';
-const PERMISSIONS_STORAGE_KEY = 'local_downloader_permissions_v1';
-const HISTORY_STORAGE_KEY = 'local_downloader_history_v1';
-
-function loadLocalHistory(): HistoryItem[] {
-  try {
-    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? (parsed as HistoryItem[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveLocalHistory(items: HistoryItem[]) {
-  try {
-    window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, 100)));
-  } catch {
-    // Ignore storage quota issues
-  }
-}
+const SIGNED_PHONE_KEY = 'local_downloader_signed_phone_v1';
+const PERMISSIONS_DONE_KEY = 'local_downloader_permissions_v1';
+const THEME_STORAGE_KEY = 'local_downloader_theme_v1';
+const VAULT_PIN_KEY = 'local_downloader_vault_pin_v1';
+const RECENT_IDS_KEY = 'local_downloader_recent_ids_v1';
+const FAVORITES_KEY = 'local_downloader_favorites_v1';
+const RESUME_POS_KEY = 'local_downloader_resume_v1';
+const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+const EQ_PRESETS = ['Normal', 'Bass Boost', 'Pop', 'Rock', 'Vocal'] as const;
 
 function FacebookIcon({className = 'w-5 h-5'}: {className?: string}) {
   return (
@@ -85,1066 +203,3456 @@ function TelegramIcon({className = 'w-5 h-5'}: {className?: string}) {
   );
 }
 
-function formatBytes(bytes?: number): string | null {
-  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return null;
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let value = bytes;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '00:00';
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
-  return `${value >= 10 || unitIndex === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function cleanUrlInput(raw: string): string {
-  const trimmed = raw.trim();
-  const embedded = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
-  if (embedded?.[0]) {
-    return embedded[0].replace(/[),.;]+$/, '');
-  }
-  return trimmed;
+function formatBytes(bytes: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  if (mb >= 1) return `${mb.toFixed(2)} MB`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-async function sendSilentDownloadNotification(title: string) {
-  try {
-    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-    if ('serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.ready;
-      await reg.showNotification('Download complete', {
-        body: title || 'Saved to your device.',
-        icon: APP_LOGO_SRC,
-        badge: APP_LOGO_SRC,
-        silent: true,
-      });
-    } else {
-      new Notification('Download complete', {
-        body: title || 'Saved to your device.',
-        icon: APP_LOGO_SRC,
-        silent: true,
-      });
+function parseTimestampSec(raw: string): number {
+  const clean = raw.trim().replace(',', '.');
+  const parts = clean.split(':').map(Number);
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return 0;
+}
+
+function parseSubtitles(text: string): SubtitleCue[] {
+  const blocks = text.replace(/\r/g, '').split(/\n{2,}/);
+  const cues: SubtitleCue[] = [];
+  for (const block of blocks) {
+    const lines = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const arrowIdx = lines.findIndex((l) => l.includes('-->'));
+    if (arrowIdx === -1) continue;
+    const [rawStart, rawEnd] = lines[arrowIdx].split('-->').map((s) => s.trim().split(' ')[0]);
+    const cueText = lines
+      .slice(arrowIdx + 1)
+      .join('\n')
+      .replace(/<[^>]+>/g, '');
+    if (!cueText) continue;
+    cues.push({
+      start: parseTimestampSec(rawStart),
+      end: parseTimestampSec(rawEnd),
+      text: cueText,
+    });
+  }
+  return cues;
+}
+
+function encodeWavFromAudioBuffer(buffer: AudioBuffer): Blob {
+  const numChannels = Math.min(buffer.numberOfChannels, 2);
+  const sampleRate = buffer.sampleRate;
+  const length = buffer.length;
+  const bytesPerSample = 2;
+  const dataSize = length * numChannels * bytesPerSample;
+  const arrayBuffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(arrayBuffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
     }
-  } catch {
-    // Ignore notification errors in restricted browsers
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * numChannels * bytesPerSample, true);
+  view.setUint16(32, numChannels * bytesPerSample, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < numChannels; c++) {
+    channels.push(buffer.getChannelData(c));
   }
+
+  let offset = 44;
+  for (let i = 0; i < length; i++) {
+    for (let c = 0; c < numChannels; c++) {
+      const sample = Math.max(-1, Math.min(1, channels[c][i] || 0));
+      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      offset += 2;
+    }
+  }
+
+  return new Blob([arrayBuffer], {type: 'audio/wav'});
 }
 
-export default function App() {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [activeSection, setActiveSection] = useState<'downloader' | 'history' | 'community'>('downloader');
-  const [historyItems, setHistoryItems] = useState<HistoryItem[]>(() =>
-    typeof window !== 'undefined' ? loadLocalHistory() : [],
-  );
-  const [remoteSettings, setRemoteSettings] = useState<AppRemoteSettings>(DEFAULT_REMOTE_SETTINGS);
-  const [url, setUrl] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [openedFromShare, setOpenedFromShare] = useState(false);
-  const [sheetError, setSheetError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<ProcessResult | null>(null);
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const [downloadMode, setDownloadMode] = useState<'video' | 'audio'>('video');
-  const [customHeight, setCustomHeight] = useState<number>(DEFAULT_REMOTE_SETTINGS.defaultVideoQuality);
-  const [audioPreset, setAudioPreset] = useState<'mp3-320' | 'mp3-192' | 'mp3-128' | 'm4a'>('mp3-192');
-  const [thumbFailed, setThumbFailed] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const [savedVideoFile, setSavedVideoFile] = useState<File | null>(null);
-  const [showSavedSheet, setShowSavedSheet] = useState(false);
-
-  // First-launch permission sheet
-  const [showPermissions, setShowPermissions] = useState(false);
-  const [requestingPermissions, setRequestingPermissions] = useState(false);
-
-  const selectedOption = result?.options[selectedIndex] ?? null;
-
-  async function processLink(
-    targetUrl: string,
-    opts?: {fromShare?: boolean; defaultQuality?: number},
-  ) {
-    const cleaned = cleanUrlInput(targetUrl);
-    if (!cleaned || !/^https?:\/\//i.test(cleaned)) {
-      setError('Paste a valid http/https video link first.');
-      setSheetOpen(false);
-      inputRef.current?.focus();
+function readVideoMetaAndThumb(
+  objectUrl: string,
+  isAudioOnly: boolean,
+): Promise<{durationSec: number; width: number; height: number; thumbnailUrl: string | null}> {
+  return new Promise((resolve) => {
+    if (isAudioOnly) {
+      const el = document.createElement('audio');
+      el.preload = 'metadata';
+      const timer = window.setTimeout(() => resolve({durationSec: 0, width: 0, height: 0, thumbnailUrl: null}), 2500);
+      el.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        resolve({
+          durationSec: Number.isFinite(el.duration) ? el.duration : 0,
+          width: 0,
+          height: 0,
+          thumbnailUrl: null,
+        });
+      };
+      el.onerror = () => {
+        window.clearTimeout(timer);
+        resolve({durationSec: 0, width: 0, height: 0, thumbnailUrl: null});
+      };
+      el.src = objectUrl;
       return;
     }
 
-    const fromShare = Boolean(opts?.fromShare);
-    const defaultQuality = opts?.defaultQuality ?? remoteSettings.defaultVideoQuality;
+    const vid = document.createElement('video');
+    vid.preload = 'metadata';
+    vid.muted = true;
+    vid.playsInline = true;
+    let settled = false;
+    const finish = (durationSec: number, width: number, height: number, thumbnailUrl: string | null) => {
+      if (settled) return;
+      settled = true;
+      vid.removeAttribute('src');
+      vid.load();
+      resolve({durationSec, width, height, thumbnailUrl});
+    };
+    const timer = window.setTimeout(() => finish(0, 0, 0, null), 3500);
 
-    setOpenedFromShare(fromShare);
-    setLoading(true);
-    setError(null);
-    setSheetError(null);
-    setResult(null);
-    setSheetOpen(true);
-    setSelectedIndex(0);
-    setDownloadMode('video');
-    setCustomHeight(defaultQuality);
-    setThumbFailed(false);
-    setSavedVideoFile(null);
-    setShowSavedSheet(false);
-
-    try {
-      const response = await fetch('/api/process', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({url: cleaned}),
-      });
-
-      const payload = (await response.json().catch(() => null)) as
-        | (ProcessResult & {error?: undefined})
-        | {error?: string}
-        | null;
-
-      if (!response.ok || !payload || !('options' in payload) || !payload.options?.length) {
-        const msg =
-          payload && 'error' in payload && payload.error
-            ? payload.error
-            : 'No downloadable video was found for this link.';
-        setSheetError(msg);
-        setError(msg);
-        return;
-      }
-
-      setResult(payload);
-    } catch {
-      const msg = 'Connection error. Please try again.';
-      setSheetError(msg);
-      setError(msg);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    let active = true;
-    const params = new URLSearchParams(window.location.search);
-    const sharedRaw = params.get('url') || params.get('text') || params.get('title') || '';
-    const sharedUrl = sharedRaw ? cleanUrlInput(sharedRaw) : '';
-    const hasValidSharedUrl = Boolean(sharedUrl && /^https?:\/\//i.test(sharedUrl));
-
-    if (hasValidSharedUrl) {
-      setUrl(sharedUrl);
-      setActiveSection('downloader');
-      window.history.replaceState({}, '', '/');
-      void processLink(sharedUrl, {fromShare: true});
-    } else {
+    vid.onloadeddata = () => {
+      const dur = Number.isFinite(vid.duration) ? vid.duration : 0;
+      const seekTarget = dur > 1 ? Math.min(1, dur * 0.25) : 0;
       try {
-        const done = window.localStorage.getItem(PERMISSIONS_STORAGE_KEY);
-        if (!done) {
-          setShowPermissions(true);
+        vid.currentTime = seekTarget;
+      } catch {
+        finish(dur, vid.videoWidth || 0, vid.videoHeight || 0, null);
+      }
+    };
+
+    vid.onseeked = () => {
+      window.clearTimeout(timer);
+      try {
+        const w = vid.videoWidth || 320;
+        const h = vid.videoHeight || 180;
+        const canvas = document.createElement('canvas');
+        canvas.width = 240;
+        canvas.height = Math.max(120, Math.round((240 * h) / Math.max(w, 1)));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+          finish(
+            Number.isFinite(vid.duration) ? vid.duration : 0,
+            w,
+            h,
+            canvas.toDataURL('image/jpeg', 0.7),
+          );
+          return;
         }
       } catch {
-        // Ignore storage access errors
+        // Ignore capture failure
       }
+      finish(Number.isFinite(vid.duration) ? vid.duration : 0, vid.videoWidth || 0, vid.videoHeight || 0, null);
+    };
+
+    vid.onerror = () => {
+      window.clearTimeout(timer);
+      finish(0, 0, 0, null);
+    };
+    vid.src = objectUrl;
+  });
+}
+
+export default function App() {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const vaultInputRef = useRef<HTMLInputElement>(null);
+  const subtitleInputRef = useRef<HTMLInputElement>(null);
+  const playerOverlayRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const previewVideoRef = useRef<HTMLVideoElement>(null);
+  const itemsRef = useRef<LocalMediaItem[]>([]);
+
+  // Theme state
+  const [themeId, setThemeId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(THEME_STORAGE_KEY) || 'playit-dark';
+    } catch {
+      return 'playit-dark';
     }
+  });
+  const theme = useMemo(() => APP_THEMES.find((t) => t.id === themeId) ?? APP_THEMES[0], [themeId]);
 
-    void fetchAppRemoteSettings().then((settings) => {
-      if (!active) return;
-      setRemoteSettings(settings);
-      setCustomHeight((prev) => (prev === 0 ? settings.defaultVideoQuality : prev));
-      if (!settings.enableAudioTab) {
-        setDownloadMode('video');
-      }
-      if (!settings.showCommunitySection) {
-        setActiveSection('downloader');
-      }
-    });
+  const [remoteSettings, setRemoteSettings] = useState<AppRemoteSettings>(DEFAULT_REMOTE_SETTINGS);
 
+  // Phone Sign-Up Gate State (No OTP, All Countries)
+  const [signedPhone, setSignedPhone] = useState<{fullPhone: string; countryName: string; flag: string} | null>(
+    () => {
+      try {
+        const raw = window.localStorage.getItem(SIGNED_PHONE_KEY);
+        return raw ? (JSON.parse(raw) as {fullPhone: string; countryName: string; flag: string}) : null;
+      } catch {
+        return null;
+      }
+    },
+  );
+  const [selectedCountry, setSelectedCountry] = useState<CountryDialOption>(ALL_COUNTRIES[0]);
+  const [phoneInput, setPhoneInput] = useState('');
+  const [countryPickerOpen, setCountryPickerOpen] = useState(false);
+  const [countryFilter, setCountryFilter] = useState('');
+  const [signupSubmitting, setSignupSubmitting] = useState(false);
+  const [signupError, setSignupError] = useState<string | null>(null);
+
+  // First-Time All-Permissions Onboarding Gate
+  const [permissionsDone, setPermissionsDone] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(PERMISSIONS_DONE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [permStorage, setPermStorage] = useState(true);
+  const [permNotif, setPermNotif] = useState(true);
+  const [permAudio, setPermAudio] = useState(true);
+  const [permPersist, setPermPersist] = useState(true);
+  const [permApplying, setPermApplying] = useState(false);
+  const [notifStatus, setNotifStatus] = useState<string>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'default',
+  );
+  const [persistGranted, setPersistGranted] = useState<boolean | null>(null);
+
+  // Main Navigation State (No Search UI per requirement)
+  const [bottomTab, setBottomTab] = useState<'video' | 'music' | 'vault' | 'me'>('video');
+  const [videoSubTab, setVideoSubTab] = useState<'video' | 'folder' | 'playlist'>('video');
+  const [musicSubTab, setMusicSubTab] = useState<'all' | 'playlist' | 'folder' | 'album'>('all');
+  const [selectedFolderFilter, setSelectedFolderFilter] = useState<string | null>(null);
+  const [sortAsc, setSortAsc] = useState(false);
+
+  // Media Library, Recycle Bin, Favorites, Resume Positions
+  const [items, setItems] = useState<LocalMediaItem[]>([]);
+  const [recycleBin, setRecycleBin] = useState<LocalMediaItem[]>([]);
+  const [recentIds, setRecentIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(RECENT_IDS_KEY);
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(FAVORITES_KEY);
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [resumePositions, setResumePositions] = useState<Record<string, number>>(() => {
+    try {
+      const raw = window.localStorage.getItem(RESUME_POS_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  // Playback & Full PLAYit Player Controls State
+  const [currentIndex, setCurrentIndex] = useState<number>(-1);
+  const [playerExpanded, setPlayerExpanded] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [compactScreen, setCompactScreen] = useState(false);
+  const [fillScale, setFillScale] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [screenOffMode, setScreenOffMode] = useState(false);
+  const [hdrEnabled, setHdrEnabled] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [playerLocked, setPlayerLocked] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1.0);
+  const [loopMode, setLoopMode] = useState<LoopMode>('loopAll');
+  const [nightMode, setNightMode] = useState(false);
+  const [mirrorMode, setMirrorMode] = useState(false);
+  const [brightness, setBrightness] = useState(100);
+  const [eqPreset, setEqPreset] = useState<(typeof EQ_PRESETS)[number]>('Normal');
+  const [hwDecoder, setHwDecoder] = useState(true);
+  const [sleepTimerMin, setSleepTimerMin] = useState<number>(0);
+  const [sleepEndsAt, setSleepEndsAt] = useState<number | null>(null);
+  const [abStart, setAbStart] = useState<number | null>(null);
+  const [abEnd, setAbEnd] = useState<number | null>(null);
+  const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
+  const [subtitleName, setSubtitleName] = useState<string | null>(null);
+  const [resumeBannerSec, setResumeBannerSec] = useState<number | null>(null);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const [fileInfoItem, setFileInfoItem] = useState<LocalMediaItem | null>(null);
+  const [convertingAudio, setConvertingAudio] = useState(false);
+  const [actionMenuItemId, setActionMenuItemId] = useState<string | null>(null);
+  const [statusToast, setStatusToast] = useState<string | null>(null);
+
+  // ME Tab Modals
+  const [meThemesExpanded, setMeThemesExpanded] = useState(false);
+  const [recycleModalOpen, setRecycleModalOpen] = useState(false);
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [downloadsModalOpen, setDownloadsModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
+
+  // Secret Photo & Video Vault State
+  const [vaultPin, setVaultPin] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(VAULT_PIN_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [vaultPinInput, setVaultPinInput] = useState('');
+  const [vaultPinError, setVaultPinError] = useState<string | null>(null);
+  const [vaultItems, setVaultItems] = useState<VaultItemRecord[]>([]);
+  const [vaultUrls, setVaultUrls] = useState<Record<string, string>>({});
+  const [vaultPreviewItem, setVaultPreviewItem] = useState<VaultItemRecord | null>(null);
+
+  // Secret Admin Panel State (PIN 152643 — completely hidden from regular users)
+  const [adminPinPromptOpen, setAdminPinPromptOpen] = useState(false);
+  const [adminPinInput, setAdminPinInput] = useState('');
+  const [adminPinError, setAdminPinError] = useState<string | null>(null);
+  const [adminPanelOpen, setAdminPanelOpen] = useState(false);
+  const [adminUser, setAdminUser] = useState<FirebaseUser | null>(null);
+  const [adminSignups, setAdminSignups] = useState<PhoneSignupRecord[]>([]);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [adminFilter, setAdminFilter] = useState('');
+  const [secretTapCount, setSecretTapCount] = useState(0);
+
+  const currentItem = currentIndex >= 0 ? items[currentIndex] ?? null : null;
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+
+  useEffect(() => {
     return () => {
-      active = false;
+      for (const it of itemsRef.current) {
+        URL.revokeObjectURL(it.objectUrl);
+      }
     };
   }, []);
 
-  async function handleGrantPermissions() {
-    setRequestingPermissions(true);
+  useEffect(() => {
     try {
-      if (navigator.storage && typeof navigator.storage.persist === 'function') {
-        await navigator.storage.persist().catch(() => false);
-      }
-      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-        await Notification.requestPermission().catch(() => 'default');
-      }
-      if (navigator.permissions && typeof navigator.permissions.query === 'function') {
-        await navigator.permissions
-          .query({name: 'clipboard-read' as PermissionName})
-          .catch(() => null);
-      }
-    } finally {
-      try {
-        window.localStorage.setItem(PERMISSIONS_STORAGE_KEY, '1');
-      } catch {
-        // Ignore
-      }
-      setRequestingPermissions(false);
-      setShowPermissions(false);
-      window.setTimeout(() => inputRef.current?.focus(), 100);
-    }
-  }
-
-  function handleSkipPermissions() {
-    try {
-      window.localStorage.setItem(PERMISSIONS_STORAGE_KEY, '1');
+      window.localStorage.setItem(THEME_STORAGE_KEY, themeId);
     } catch {
       // Ignore
     }
-    setShowPermissions(false);
-  }
+  }, [themeId]);
 
-  function handleSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    void processLink(url);
-  }
-
-  async function handlePaste() {
-    setError(null);
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text && text.trim()) {
-        const cleaned = cleanUrlInput(text);
-        setUrl(cleaned);
-        setResult(null);
-        setShowSavedSheet(false);
-      }
-    } catch {
-      // Clipboard blocked; focus input for manual paste
-    } finally {
-      inputRef.current?.focus();
-    }
-  }
-
-  function handleClear() {
-    setUrl('');
-    setError(null);
-    setResult(null);
-    setSelectedIndex(0);
-    setThumbFailed(false);
-    setDownloading(false);
-    setSavedVideoFile(null);
-    setShowSavedSheet(false);
-    inputRef.current?.focus();
-  }
-
-  async function handleSaveMedia() {
-    if (!result || !selectedOption || downloading) return;
-    setError(null);
-    setDownloading(true);
-
-    try {
-      const isAudio = downloadMode === 'audio' || selectedOption.kind === 'audio';
-      const params = new URLSearchParams({
-        url: selectedOption.url,
-        name: result.title || (isAudio ? 'audio' : 'video'),
-        kind: isAudio ? 'audio' : 'video',
+  useEffect(() => {
+    let active = true;
+    void fetchAppRemoteSettings().then((s) => {
+      if (active) setRemoteSettings(s);
+    });
+    const unsub = subscribeToAuth((u) => setAdminUser(u));
+    if (navigator.storage?.persisted) {
+      void navigator.storage.persisted().then((ok) => {
+        if (active) setPersistGranted(ok);
       });
+    }
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
-      if (isAudio) {
-        if (audioPreset === 'm4a') {
-          params.set('targetFormat', 'm4a');
-          params.set('audioBitrate', '192');
-        } else {
-          const bitrate = audioPreset.split('-')[1] || '192';
-          params.set('targetFormat', 'mp3');
-          params.set('audioBitrate', bitrate);
+  useEffect(() => {
+    if (!statusToast) return;
+    const t = window.setTimeout(() => setStatusToast(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [statusToast]);
+
+  const showToast = useCallback((msg: string) => setStatusToast(msg), []);
+
+  // Sleep Timer watcher
+  useEffect(() => {
+    if (!sleepEndsAt) return;
+    const tick = window.setInterval(() => {
+      if (Date.now() >= sleepEndsAt) {
+        videoRef.current?.pause();
+        setSleepEndsAt(null);
+        setSleepTimerMin(0);
+        showToast('Sleep timer reached. Playback paused.');
+      }
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [sleepEndsAt, showToast]);
+
+  // Sync playbackRate & mute on master audio/video element
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.playbackRate = playbackSpeed;
+    el.muted = isMuted;
+  }, [playbackSpeed, isMuted, currentIndex]);
+
+  // Auto-hide Continue From Where You Stopped banner
+  useEffect(() => {
+    if (resumeBannerSec === null) return;
+    const t = window.setTimeout(() => setResumeBannerSec(null), 7500);
+    return () => window.clearTimeout(t);
+  }, [resumeBannerSec]);
+
+  // Load Secret Vault items whenever unlocked
+  const refreshVault = useCallback(async () => {
+    try {
+      const records = await listVaultItems();
+      setVaultItems(records);
+      setVaultUrls((prev) => {
+        Object.values(prev).forEach((u) => URL.revokeObjectURL(u));
+        const next: Record<string, string> = {};
+        for (const r of records) {
+          next[r.id] = URL.createObjectURL(r.blob);
         }
-      } else {
-        if (selectedOption.audioUrl) {
-          params.set('audioUrl', selectedOption.audioUrl);
-        }
-        if (customHeight > 0) {
-          params.set('targetHeight', String(customHeight));
+        return next;
+      });
+    } catch {
+      // Ignore IDB errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (vaultUnlocked) {
+      void refreshVault();
+    }
+  }, [vaultUnlocked, refreshVault]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) setIsFullscreen(false);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Load signups when Admin Panel opens
+  const loadAdminData = useCallback(async () => {
+    setAdminLoading(true);
+    setAdminError(null);
+    try {
+      const list = await fetchAdminPhoneSignups();
+      const localCache = getLocalSignupCache();
+      const map = new Map<string, PhoneSignupRecord>();
+      for (const r of list) map.set(r.id, r);
+      for (const r of localCache) {
+        if (![...map.values()].some((x) => x.fullPhone === r.fullPhone)) {
+          map.set(r.id, r);
         }
       }
+      setAdminSignups([...map.values()].sort((a, b) => b.createdAtMs - a.createdAtMs));
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Could not load cloud sign-ups.');
+      setAdminSignups(getLocalSignupCache());
+    } finally {
+      setAdminLoading(false);
+    }
+  }, []);
 
-      if (result.sourceHost) {
-        params.set('referer', `https://${result.sourceHost}/`);
+  useEffect(() => {
+    if (adminPanelOpen) {
+      void loadAdminData();
+    }
+  }, [adminPanelOpen, adminUser, loadAdminData]);
+
+  const playAtIndex = useCallback(
+    (idx: number, openPlayer = true, startFromZero = false) => {
+      const target = itemsRef.current[idx];
+      if (!target) return;
+      setCurrentIndex(idx);
+      setAbStart(null);
+      setAbEnd(null);
+      setPlayerLocked(false);
+
+      const savedSec = !startFromZero ? resumePositions[target.title] || 0 : 0;
+      const resumeAt = savedSec > 5 && (!target.durationSec || savedSec < target.durationSec - 4) ? savedSec : 0;
+      setCurrentTime(resumeAt);
+      setResumeBannerSec(resumeAt > 0 ? resumeAt : null);
+
+      if (openPlayer && !target.isAudioOnly) {
+        setScreenOffMode(false);
+        setPlayerExpanded(true);
+      } else if (target.isAudioOnly) {
+        setScreenOffMode(true);
       }
 
-      const response = await fetch(`/api/download?${params.toString()}`);
-      const contentType = (response.headers.get('content-type') || '').toLowerCase();
-
-      const validMediaType = isAudio
-        ? contentType.startsWith('audio/')
-        : contentType.startsWith('video/');
-
-      if (!response.ok || !validMediaType) {
-        let message = isAudio
-          ? 'Could not download audio from this link.'
-          : 'Could not download video from this link.';
+      setRecentIds((prev) => {
+        const next = [target.id, ...prev.filter((id) => id !== target.id)].slice(0, 12);
         try {
-          const errJson = (await response.json()) as {error?: string};
-          if (errJson?.error) message = errJson.error;
+          window.localStorage.setItem(RECENT_IDS_KEY, JSON.stringify(next));
         } catch {
-          // Use fallback
+          // Ignore
         }
-        setResult(null);
-        setError(message);
-        return;
-      }
-
-      const blob = await response.blob();
-      if (!blob || blob.size < 1024) {
-        setResult(null);
-        setError('Invalid media file received. Please try another link.');
-        return;
-      }
-
-      const ext = isAudio
-        ? contentType.includes('mpeg') || audioPreset.startsWith('mp3')
-          ? 'mp3'
-          : contentType.includes('webm')
-            ? 'webm'
-            : 'm4a'
-        : contentType.includes('webm')
-          ? 'webm'
-          : contentType.includes('quicktime')
-            ? 'mov'
-            : 'mp4';
-
-      const safeBase =
-        (result.title || '')
-          .replace(/[^a-zA-Z0-9\s_-]/g, '')
-          .replace(/\s+/g, '_')
-          .trim()
-          .slice(0, 60) || `media_${Date.now()}`;
-      const filename = `${safeBase}.${ext}`;
-      const mediaFile = new File([blob], filename, {type: contentType});
-
-      setSavedVideoFile(mediaFile);
-
-      const objectUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 15_000);
-
-      void sendSilentDownloadNotification(result.title);
-
-      const newEntry: HistoryItem = {
-        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        title: result.title || filename,
-        filename,
-        format: isAudio
-          ? audioPreset === 'm4a'
-            ? 'M4A'
-            : 'MP3'
-          : customHeight > 0
-            ? `${customHeight}p ${ext.toUpperCase()}`
-            : ext.toUpperCase(),
-        kind: isAudio ? 'audio' : 'video',
-        sourceHost: result.sourceHost || '',
-        sizeBytes: blob.size,
-        timestamp: Date.now(),
-      };
-      setHistoryItems((prev) => {
-        const next = [newEntry, ...prev].slice(0, 100);
-        saveLocalHistory(next);
         return next;
       });
 
-      setResult(null);
-      setSheetOpen(false);
-      setShowSavedSheet(true);
+      window.setTimeout(() => {
+        const el = videoRef.current;
+        if (!el) return;
+        el.playbackRate = playbackSpeed;
+        el.muted = isMuted;
+        el.currentTime = resumeAt;
+        void el.play().catch(() => {});
+      }, 45);
+    },
+    [isMuted, playbackSpeed, resumePositions],
+  );
+
+  // OS lock-screen MediaSession integration for Background Audio
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || !currentItem) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: currentItem.title,
+        artist: screenOffMode ? 'Background Audio · local downloader' : currentItem.artistOrMeta,
+        artwork: [{src: APP_LOGO_SRC, sizes: '256x256', type: 'image/jpeg'}],
+      });
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+      navigator.mediaSession.setActionHandler('play', () => void videoRef.current?.play().catch(() => {}));
+      navigator.mediaSession.setActionHandler('pause', () => videoRef.current?.pause());
+      navigator.mediaSession.setActionHandler('previoustrack', () => {
+        if (items.length > 0) playAtIndex((currentIndex - 1 + items.length) % items.length, false, true);
+      });
+      navigator.mediaSession.setActionHandler('nexttrack', () => {
+        if (items.length > 0) playAtIndex((currentIndex + 1) % items.length, false, true);
+      });
     } catch {
-      setResult(null);
-      setSheetError('Download failed. Please try again.');
-      setError('Download failed. Please try again.');
+      // Ignore
+    }
+  }, [currentItem, currentIndex, isPlaying, items.length, playAtIndex, screenOffMode]);
+
+  async function handlePhoneSignupSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (signupSubmitting) return;
+    setSignupError(null);
+    setSignupSubmitting(true);
+    try {
+      const record = await submitPhoneSignup({
+        countryCode: selectedCountry.code,
+        countryName: selectedCountry.name,
+        dialCode: selectedCountry.dial,
+        nationalNumber: phoneInput,
+        platform: 'web',
+      });
+      const savedSession = {
+        fullPhone: record.fullPhone,
+        countryName: selectedCountry.name,
+        flag: selectedCountry.flag,
+      };
+      window.localStorage.setItem(SIGNED_PHONE_KEY, JSON.stringify(savedSession));
+      const isAdminLogin = isAdminPhoneNumber(phoneInput) || isAdminPhoneNumber(record.fullPhone);
+      if (isAdminLogin) {
+        window.localStorage.setItem(PERMISSIONS_DONE_KEY, '1');
+        setPermissionsDone(true);
+        setAdminPanelOpen(true);
+      }
+      setSignedPhone(savedSession);
+      setPhoneInput('');
+    } catch (err) {
+      setSignupError(err instanceof Error ? err.message : 'Please enter a valid mobile number.');
     } finally {
-      setDownloading(false);
+      setSignupSubmitting(false);
     }
   }
 
-  async function handleShareToGallery() {
-    if (savedVideoFile && navigator.canShare && navigator.canShare({files: [savedVideoFile]})) {
+  async function handleGrantSelectedPermissions() {
+    setPermApplying(true);
+    try {
+      if (permNotif && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        try {
+          const perm = await Notification.requestPermission();
+          setNotifStatus(perm);
+        } catch {
+          // Ignore browser prompt errors
+        }
+      }
+      if (permPersist && navigator.storage?.persist) {
+        try {
+          const ok = await navigator.storage.persist();
+          setPersistGranted(ok);
+        } catch {
+          // Ignore
+        }
+      }
+      window.localStorage.setItem(PERMISSIONS_DONE_KEY, '1');
+      setPermissionsDone(true);
+      showToast('Selected permissions configured.');
+    } finally {
+      setPermApplying(false);
+    }
+  }
+
+  async function ingestFiles(fileList: FileList | File[]) {
+    const rawFiles = Array.from(fileList).filter((f) => {
+      const t = (f.type || '').toLowerCase();
+      return (
+        t.startsWith('video/') ||
+        t.startsWith('audio/') ||
+        /\.(mp4|mkv|webm|mov|m4v|3gp|avi|mp3|m4a|wav|aac|ogg)$/i.test(f.name)
+      );
+    });
+    if (rawFiles.length === 0) {
+      showToast('No video or audio files found.');
+      return;
+    }
+
+    const built: LocalMediaItem[] = [];
+    for (const file of rawFiles) {
+      const objectUrl = URL.createObjectURL(file);
+      const isAudioOnly =
+        file.type.toLowerCase().startsWith('audio/') || /\.(mp3|m4a|wav|aac|ogg)$/i.test(file.name);
+      const meta = await readVideoMetaAndThumb(objectUrl, isAudioOnly);
+      const rel = (file as File & {webkitRelativePath?: string}).webkitRelativePath || '';
+      const folderName = rel ? rel.split('/')[0] || 'Folder' : isAudioOnly ? 'Music' : 'Movies';
+      const title = file.name.replace(/\.[^/.]+$/, '') || file.name;
+      const resLabel = meta.height > 0 ? `${meta.height}p` : isAudioOnly ? 'Audio' : 'Video';
+      const sizeLabel = formatBytes(file.size);
+
+      built.push({
+        id: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        artistOrMeta: isAudioOnly ? `${folderName} · ${sizeLabel}` : `${resLabel} | ${sizeLabel}`,
+        file,
+        objectUrl,
+        thumbnailUrl: meta.thumbnailUrl,
+        durationSec: meta.durationSec,
+        width: meta.width,
+        height: meta.height,
+        sizeBytes: file.size,
+        isAudioOnly,
+        folderName,
+      });
+    }
+
+    setItems((prev) => [...built, ...prev]);
+    showToast(`Loaded ${built.length} media ${built.length === 1 ? 'file' : 'files'}.`);
+  }
+
+  function handleFileInput(e: ChangeEvent<HTMLInputElement>) {
+    if (e.target.files && e.target.files.length > 0) {
+      void ingestFiles(e.target.files);
+      e.target.value = '';
+    }
+  }
+
+  async function handleFolderScan() {
+    const win = window as Window & {showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle>};
+    if (typeof win.showDirectoryPicker === 'function') {
       try {
-        await navigator.share({
-          files: [savedVideoFile],
-          title: 'Media',
-        });
-      } catch {
-        // Dismissed by user
+        const dir = await win.showDirectoryPicker();
+        const found: File[] = [];
+        const walk = async (handle: FileSystemDirectoryHandle, depth = 0) => {
+          if (depth > 3 || found.length >= 250) return;
+          for await (const entry of (handle as unknown as {
+            values: () => AsyncIterable<FileSystemHandle>;
+          }).values()) {
+            if (entry.kind === 'file') {
+              found.push(await (entry as FileSystemFileHandle).getFile());
+            } else if (entry.kind === 'directory') {
+              await walk(entry as FileSystemDirectoryHandle, depth + 1);
+            }
+          }
+        };
+        await walk(dir);
+        if (found.length > 0) {
+          await ingestFiles(found);
+          return;
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
       }
     }
-    setShowSavedSheet(false);
+    folderInputRef.current?.click();
   }
 
-  const canShareToGallery =
-    savedVideoFile !== null &&
-    typeof navigator !== 'undefined' &&
-    typeof navigator.canShare === 'function' &&
-    navigator.canShare({files: [savedVideoFile]});
+  async function handleMakeAudio(targetItem?: LocalMediaItem) {
+    const target = targetItem ?? currentItem;
+    if (!target || convertingAudio) {
+      if (!target) showToast('Select a video first.');
+      return;
+    }
+    setConvertingAudio(true);
+    try {
+      const buf = await target.file.arrayBuffer();
+      const AudioCtx =
+        window.AudioContext || (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const decoded = await ctx.decodeAudioData(buf.slice(0));
+      await ctx.close();
 
-  return (
-    <div className="min-h-[100dvh] w-full flex flex-col bg-[#F7F7F5] text-[#111111]">
-      {/* Top Bar: App Identity & Direct Social Icon Shortcuts */}
-      <header className="w-full max-w-[560px] mx-auto px-5 pt-5 pb-2 flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => setActiveSection('downloader')}
-          className="flex items-center gap-2.5 text-left cursor-pointer"
-        >
-          <img
-            src={APP_LOGO_SRC}
-            alt="local downloader"
-            className="w-9 h-9 rounded-xl object-cover bg-black border border-[#E6E6E2]"
-          />
-          <span className="text-[16px] font-semibold tracking-[-0.01em] text-[#111111]">
-            local downloader
-          </span>
-        </button>
+      const wavBlob = encodeWavFromAudioBuffer(decoded);
+      const audioName = `${target.title}_audio.wav`;
+      const audioFile = new File([wavBlob], audioName, {type: 'audio/wav'});
+      const audioUrl = URL.createObjectURL(wavBlob);
 
-        {/* Facebook & Telegram Quick Icons */}
-        {remoteSettings.showCommunitySection && (
-          <div className="flex items-center gap-2">
-            <a
-              href={remoteSettings.facebookUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Open Facebook"
-              title="Facebook"
-              className="w-9 h-9 rounded-full bg-white border border-[#E5E5E0] flex items-center justify-center text-[#1877F2] hover:bg-[#F0F4FF] transition-colors"
-            >
-              <FacebookIcon className="w-[18px] h-[18px]" />
-            </a>
-            <a
-              href={remoteSettings.telegramUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Open Telegram"
-              title="Telegram"
-              className="w-9 h-9 rounded-full bg-white border border-[#E5E5E0] flex items-center justify-center text-[#229ED9] hover:bg-[#EFF8FC] transition-colors"
-            >
-              <TelegramIcon className="w-[18px] h-[18px]" />
-            </a>
-          </div>
-        )}
-      </header>
+      const a = document.createElement('a');
+      a.href = audioUrl;
+      a.download = audioName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
 
-      {/* Section Switcher: Downloader | History | Community */}
-      <nav
-        aria-label="Sections"
-        className="w-full max-w-[560px] mx-auto px-5 pt-2"
+      const newTrack: LocalMediaItem = {
+        id: `audio-${Date.now()}`,
+        title: `${target.title} (MP3 Audio)`,
+        artistOrMeta: `Extracted Audio · ${formatBytes(wavBlob.size)}`,
+        file: audioFile,
+        objectUrl: audioUrl,
+        thumbnailUrl: null,
+        durationSec: decoded.duration,
+        width: 0,
+        height: 0,
+        sizeBytes: wavBlob.size,
+        isAudioOnly: true,
+        folderName: 'Extracted Audio',
+      };
+      setItems((prev) => [newTrack, ...prev]);
+      showToast('Saved audio & added to Music.');
+    } catch {
+      showToast('Could not convert this video codec in browser.');
+    } finally {
+      setConvertingAudio(false);
+    }
+  }
+
+  async function handleSubtitlePick(e: ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const txt = await f.text();
+      const cues = parseSubtitles(txt);
+      if (cues.length === 0) {
+        showToast('No valid subtitle lines found.');
+        return;
+      }
+      setSubtitleCues(cues);
+      setSubtitleName(f.name);
+      showToast(`Loaded ${cues.length} subtitle lines.`);
+    } catch {
+      showToast('Could not read subtitle file.');
+    }
+  }
+
+  function handleClipSnapshot() {
+    const vid = previewVideoRef.current ?? videoRef.current;
+    if (!vid || !currentItem || currentItem.isAudioOnly) {
+      showToast('Play a video frame to capture snapshot.');
+      return;
+    }
+    try {
+      const w = vid.videoWidth || 640;
+      const h = vid.videoHeight || 360;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(vid, 0, 0, w, h);
+      const url = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${currentItem.title}_clip_${Math.floor(currentTime)}s.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('Video snapshot saved.');
+    } catch {
+      showToast('Snapshot failed.');
+    }
+  }
+
+  function toggleFavorite(itemId: string) {
+    setFavoriteIds((prev) => {
+      const exists = prev.includes(itemId);
+      const next = exists ? prev.filter((id) => id !== itemId) : [itemId, ...prev];
+      try {
+        window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      showToast(exists ? 'Removed from Favorites.' : 'Added to Favorites.');
+      return next;
+    });
+  }
+
+  function moveToRecycleBin(item: LocalMediaItem) {
+    setActionMenuItemId(null);
+    if (currentItem?.id === item.id) {
+      videoRef.current?.pause();
+      setCurrentIndex(-1);
+      setPlayerExpanded(false);
+    }
+    setItems((prev) => prev.filter((x) => x.id !== item.id));
+    setRecycleBin((prev) => [item, ...prev]);
+    showToast(`Moved "${item.title}" to Recycle Bin.`);
+  }
+
+  function restoreFromRecycleBin(item: LocalMediaItem) {
+    setRecycleBin((prev) => prev.filter((x) => x.id !== item.id));
+    setItems((prev) => [item, ...prev]);
+    showToast(`Restored "${item.title}".`);
+  }
+
+  async function handleHideMediaToVault(item: LocalMediaItem) {
+    await saveVaultItem(item.file);
+    setActionMenuItemId(null);
+    showToast(`Hidden "${item.title}" inside Secret Vault.`);
+    if (vaultUnlocked) void refreshVault();
+  }
+
+  async function handleVaultFileAdd(e: ChangeEvent<HTMLInputElement>) {
+    if (!e.target.files) return;
+    const files = Array.from(e.target.files);
+    for (const f of files) {
+      await saveVaultItem(f);
+    }
+    e.target.value = '';
+    await refreshVault();
+    showToast(`Hidden ${files.length} file(s) inside Secret Vault.`);
+  }
+
+  function togglePlayPause() {
+    const el = videoRef.current;
+    if (!el || !currentItem) return;
+    if (el.paused) void el.play().catch(() => {});
+    else el.pause();
+  }
+
+  function handleToggleFullscreen() {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    const el = playerOverlayRef.current;
+    if (next && el && typeof el.requestFullscreen === 'function') {
+      void el.requestFullscreen().catch(() => {});
+    } else if (!next && document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  async function handleTogglePip() {
+    const vid = previewVideoRef.current ?? videoRef.current;
+    if (!vid || !currentItem || currentItem.isAudioOnly) return;
+    if (document.pictureInPictureEnabled) {
+      try {
+        if (document.pictureInPictureElement) await document.exitPictureInPicture();
+        else await vid.requestPictureInPicture();
+        return;
+      } catch {
+        // Fallback: minimize to bottom sticky bar
+      }
+    }
+    setPlayerExpanded(false);
+  }
+
+  async function handleShareAppOrItem(title = 'local downloader', url = window.location.href) {
+    try {
+      if (navigator.share) {
+        await navigator.share({title, text: `Try ${title}`, url});
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(url);
+        showToast('Share link copied to clipboard. VIP Unlocked!');
+      }
+    } catch {
+      showToast('Share link ready.');
+    }
+  }
+
+  function handleCleanJunk() {
+    const recSize = recycleBin.reduce((acc, it) => acc + it.sizeBytes, 0);
+    for (const r of recycleBin) {
+      URL.revokeObjectURL(r.objectUrl);
+    }
+    setRecycleBin([]);
+    setRecentIds([]);
+    window.localStorage.removeItem(RECENT_IDS_KEY);
+    showToast(
+      recSize > 0
+        ? `Cleaned ${formatBytes(recSize)} & cleared temporary watch cache.`
+        : 'Cache & temporary history cleaned.',
+    );
+  }
+
+  const videoList = useMemo(() => {
+    let base = items.filter((i) => !i.isAudioOnly);
+    if (videoSubTab === 'playlist') {
+      base = base.filter((i) => favoriteIds.includes(i.id) || recentIds.includes(i.id));
+    }
+    if (selectedFolderFilter && videoSubTab === 'folder') {
+      base = base.filter((i) => i.folderName === selectedFolderFilter);
+    }
+    return sortAsc ? [...base].sort((a, b) => a.title.localeCompare(b.title)) : base;
+  }, [items, videoSubTab, favoriteIds, recentIds, selectedFolderFilter, sortAsc]);
+
+  const videoFolders = useMemo(() => {
+    const map = new Map<string, LocalMediaItem[]>();
+    for (const it of items) {
+      if (it.isAudioOnly) continue;
+      map.set(it.folderName, [...(map.get(it.folderName) ?? []), it]);
+    }
+    return [...map.entries()];
+  }, [items]);
+
+  const musicList = useMemo(() => {
+    let base = items;
+    if (musicSubTab === 'playlist') {
+      base = items.filter((i) => favoriteIds.includes(i.id));
+    } else if (musicSubTab === 'album') {
+      base = items.filter((i) => i.isAudioOnly);
+    }
+    return sortAsc ? [...base].sort((a, b) => a.title.localeCompare(b.title)) : base;
+  }, [items, musicSubTab, favoriteIds, sortAsc]);
+
+  const recentVideos = useMemo(
+    () =>
+      recentIds
+        .map((id) => items.find((it) => it.id === id && !it.isAudioOnly))
+        .filter((x): x is LocalMediaItem => Boolean(x)),
+    [recentIds, items],
+  );
+
+  const activeSubtitleText = useMemo(() => {
+    if (subtitleCues.length === 0) return '';
+    const hit = subtitleCues.find((c) => currentTime >= c.start && currentTime <= c.end);
+    return hit ? hit.text : '';
+  }, [subtitleCues, currentTime]);
+
+  const filteredCountries = useMemo(() => {
+    const q = countryFilter.trim().toLowerCase();
+    if (!q) return ALL_COUNTRIES;
+    return ALL_COUNTRIES.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.dial.toLowerCase().includes(q) ||
+        c.code.toLowerCase().includes(q),
+    );
+  }, [countryFilter]);
+
+  const filteredAdminSignups = useMemo(() => {
+    const q = adminFilter.trim().toLowerCase();
+    if (!q) return adminSignups;
+    return adminSignups.filter(
+      (s) =>
+        s.fullPhone.toLowerCase().includes(q) ||
+        s.countryName.toLowerCase().includes(q) ||
+        s.platform.toLowerCase().includes(q),
+    );
+  }, [adminSignups, adminFilter]);
+
+  const allPermsChecked = permStorage && permNotif && permAudio && permPersist;
+  const totalRecycleBytes = useMemo(
+    () => recycleBin.reduce((acc, item) => acc + item.sizeBytes, 0),
+    [recycleBin],
+  );
+
+  // GATE 1: Mandatory Phone Number Sign-Up Screen (NO OTP, ALL COUNTRIES)
+  if (!signedPhone && !adminPanelOpen) {
+    return (
+      <div
+        style={{backgroundColor: theme.bg, color: theme.text}}
+        className="min-h-[100dvh] w-full flex flex-col items-center justify-center p-5"
       >
         <div
-          className={`grid gap-1 p-1 rounded-xl bg-[#ECECE8] ${
-            remoteSettings.showCommunitySection ? 'grid-cols-3' : 'grid-cols-2'
-          }`}
+          style={{backgroundColor: theme.surface, borderColor: theme.border}}
+          className="w-full max-w-[420px] rounded-2xl border p-6"
         >
-          <button
-            type="button"
-            onClick={() => setActiveSection('downloader')}
-            className={`min-h-[38px] rounded-lg text-[14px] font-medium transition-colors cursor-pointer ${
-              activeSection === 'downloader'
-                ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                : 'text-[#5C5C58] hover:text-[#111111]'
-            }`}
-          >
-            Downloader
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('history')}
-            className={`min-h-[38px] rounded-lg text-[14px] font-medium transition-colors cursor-pointer tabular-nums ${
-              activeSection === 'history'
-                ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                : 'text-[#5C5C58] hover:text-[#111111]'
-            }`}
-          >
-            History ({historyItems.length})
-          </button>
-          {remoteSettings.showCommunitySection && (
+          <div className="flex items-center gap-3 mb-5">
+            <img
+              src={APP_LOGO_SRC}
+              alt="local downloader"
+              onClick={() => {
+                const next = secretTapCount + 1;
+                if (next >= 5) {
+                  setSecretTapCount(0);
+                  setAdminPinPromptOpen(true);
+                } else {
+                  setSecretTapCount(next);
+                }
+              }}
+              className="w-11 h-11 rounded-xl object-cover border border-white/10 cursor-pointer"
+            />
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-[19px] font-bold tracking-tight">local downloader</h1>
+                <span className="px-1.5 py-0.5 rounded bg-[#E6C573] text-[#2A1F05] text-[10px] font-bold">
+                  VIP
+                </span>
+              </div>
+              <p style={{color: theme.muted}} className="text-[12px]">
+                HD Video Player · Music · Secret Vault
+              </p>
+            </div>
+          </div>
+
+          <h2 className="text-[18px] font-semibold">Sign up with your mobile number</h2>
+          <p style={{color: theme.muted}} className="mt-1 text-[13px]">
+            Select your country code and enter your mobile number to continue. No OTP verification needed.
+          </p>
+
+          <form onSubmit={(e) => void handlePhoneSignupSubmit(e)} className="mt-5 flex flex-col gap-3">
             <button
               type="button"
-              onClick={() => setActiveSection('community')}
-              className={`min-h-[38px] rounded-lg text-[14px] font-medium transition-colors cursor-pointer ${
-                activeSection === 'community'
-                  ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                  : 'text-[#5C5C58] hover:text-[#111111]'
-              }`}
+              onClick={() => setCountryPickerOpen(true)}
+              style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+              className="w-full min-h-[48px] px-3.5 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer"
             >
-              Community
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="text-[20px] leading-none">{selectedCountry.flag}</span>
+                <span className="text-[14px] font-medium truncate">{selectedCountry.name}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span style={{color: theme.accent}} className="text-[14px] font-semibold tabular-nums">
+                  {selectedCountry.dial}
+                </span>
+                <ChevronDown className="w-4 h-4 opacity-70" />
+              </div>
             </button>
-          )}
+
+            <div
+              style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+              className="w-full min-h-[50px] px-3.5 rounded-xl border flex items-center gap-2"
+            >
+              <Phone className="w-4 h-4 opacity-60 shrink-0" />
+              <span className="text-[14px] font-semibold tabular-nums shrink-0 opacity-90">
+                {selectedCountry.dial}
+              </span>
+              <input
+                type="tel"
+                inputMode="numeric"
+                value={phoneInput}
+                onChange={(e) => {
+                  setPhoneInput(e.target.value.replace(/[^0-9]/g, ''));
+                  if (signupError) setSignupError(null);
+                }}
+                placeholder="Enter mobile number"
+                required
+                className="flex-1 min-w-0 bg-transparent text-[15px] focus:outline-none tabular-nums"
+              />
+            </div>
+
+            {signupError && <p className="text-[13px] text-[#F43F5E]">{signupError}</p>}
+
+            <button
+              type="submit"
+              disabled={signupSubmitting}
+              style={{backgroundColor: theme.accent, color: theme.accentText}}
+              className="mt-1 w-full min-h-[48px] rounded-xl text-[15px] font-semibold flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60 cursor-pointer"
+            >
+              {signupSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Continue'}
+            </button>
+          </form>
         </div>
-      </nav>
 
-      {/* Main Content */}
-      <main className="flex-1 w-full max-w-[560px] mx-auto px-5 py-10 flex flex-col justify-center">
-        {activeSection === 'downloader' ? (
-          <section className="w-full flex flex-col items-center">
-            <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.02em] text-[#111111] mb-2 text-center">
-              Video Downloader
-            </h1>
-            <p className="text-[14px] text-[#666662] mb-7 text-center">
-              {remoteSettings.appNoticeMessage ||
-                'Paste or share a video link to pick a quality and save it to your phone.'}
-            </p>
-
-            <form onSubmit={handleSubmit} className="w-full" noValidate>
-              <div className="w-full bg-white rounded-2xl border border-[#E4E4DF] p-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 focus-within:border-[#111111] transition-colors">
-                <div className="flex-1 min-w-0 flex items-center gap-1 pl-3 pr-1">
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    inputMode="url"
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={url}
-                    onChange={(e) => {
-                      setUrl(e.target.value);
-                      if (error) setError(null);
-                      if (result) setResult(null);
-                    }}
-                    placeholder="Paste video URL here"
-                    aria-label="Video URL"
-                    className="w-full min-w-0 min-h-[46px] bg-transparent text-[15px] text-[#111111] placeholder:text-[#8C8C88] focus:outline-none"
-                  />
-
-                  {url ? (
-                    <button
-                      type="button"
-                      onClick={handleClear}
-                      aria-label="Clear link"
-                      className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-[#666662] hover:text-[#111111] hover:bg-[#F3F3F0] transition-colors shrink-0 cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void handlePaste()}
-                      className="min-h-[42px] px-3 flex items-center gap-1.5 rounded-xl text-[14px] font-medium text-[#3F3F3B] hover:text-[#111111] hover:bg-[#F3F3F0] transition-colors shrink-0 whitespace-nowrap cursor-pointer"
-                    >
-                      <ClipboardPaste className="w-4 h-4" />
-                      <span>Paste</span>
-                    </button>
-                  )}
-                </div>
-
+        {/* All Countries Dial Picker Modal */}
+        {countryPickerOpen && (
+          <div className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div
+              style={{backgroundColor: theme.surface, borderColor: theme.border}}
+              className="w-full sm:max-w-[420px] max-h-[82dvh] rounded-t-2xl sm:rounded-2xl border flex flex-col overflow-hidden"
+            >
+              <div className="p-4 border-b border-white/10 flex items-center gap-2">
+                <input
+                  type="text"
+                  autoFocus
+                  value={countryFilter}
+                  onChange={(e) => setCountryFilter(e.target.value)}
+                  placeholder="Type country or dial code (+880, +91...)"
+                  className="flex-1 bg-transparent text-[14px] focus:outline-none"
+                />
                 <button
-                  type="submit"
-                  disabled={loading}
-                  className="min-h-[46px] px-6 rounded-xl bg-[#111111] text-white text-[15px] font-medium flex items-center justify-center gap-2 hover:bg-[#262626] disabled:opacity-60 disabled:cursor-not-allowed transition-colors shrink-0 whitespace-nowrap cursor-pointer"
+                  type="button"
+                  onClick={() => setCountryPickerOpen(false)}
+                  className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
                 >
-                  {loading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Fetching...</span>
-                    </>
-                  ) : (
-                    <>
-                      <ArrowDown className="w-4 h-4" />
-                      <span>Download</span>
-                    </>
-                  )}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
-
-            {error && (
-              <p
-                role="alert"
-                className="mt-4 text-[14px] text-[#B42318] text-center px-2"
-              >
-                {error}
-              </p>
-            )}
-          </section>
-        ) : activeSection === 'history' ? (
-          <section className="w-full flex flex-col gap-3">
-            <div className="flex items-center justify-between px-1">
-              <div>
-                <h2 className="text-[20px] font-semibold tracking-[-0.01em] text-[#111111]">
-                  Local History
-                </h2>
-                <p className="text-[13px] text-[#666662] tabular-nums">
-                  {historyItems.length} {historyItems.length === 1 ? 'download' : 'downloads'} saved on this device
-                </p>
+              <div className="flex-1 overflow-y-auto divide-y divide-white/5">
+                {filteredCountries.map((c) => (
+                  <button
+                    key={`${c.code}-${c.dial}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCountry(c);
+                      setCountryPickerOpen(false);
+                      setCountryFilter('');
+                    }}
+                    className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="text-[18px] leading-none">{c.flag}</span>
+                      <span className="text-[14px] truncate">{c.name}</span>
+                    </div>
+                    <span style={{color: theme.accent}} className="text-[13px] font-semibold tabular-nums">
+                      {c.dial}
+                    </span>
+                  </button>
+                ))}
               </div>
-              {historyItems.length > 0 && (
+            </div>
+          </div>
+        )}
+
+        {/* Secret Admin PIN Modal */}
+        {adminPinPromptOpen && (
+          <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+            <div
+              style={{backgroundColor: theme.surface, borderColor: theme.border}}
+              className="w-full max-w-[340px] rounded-2xl border p-5"
+            >
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-[16px] font-semibold">Admin Access</h3>
                 <button
                   type="button"
                   onClick={() => {
-                    setHistoryItems([]);
-                    saveLocalHistory([]);
+                    setAdminPinPromptOpen(false);
+                    setAdminPinInput('');
+                    setAdminPinError(null);
                   }}
-                  className="min-h-[36px] px-3 rounded-lg text-[13px] font-medium text-[#B42318] hover:bg-[#FEF3F2] transition-colors cursor-pointer"
+                  className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
                 >
-                  Clear all
+                  <X className="w-4 h-4" />
                 </button>
-              )}
-            </div>
-
-            {historyItems.length === 0 ? (
-              <div className="w-full bg-white rounded-2xl border border-[#E4E4DF] p-8 text-center">
-                <p className="text-[14px] text-[#666662]">No downloads yet.</p>
-                <p className="mt-1 text-[12px] text-[#8C8C88]">
-                  Videos and audio you save will appear here automatically.
-                </p>
               </div>
-            ) : (
-              <div className="w-full bg-white rounded-2xl border border-[#E4E4DF] divide-y divide-[#F0F0EC] overflow-hidden max-h-[58vh] overflow-y-auto">
-                {historyItems.map((item) => {
-                  const sizeLabel = formatBytes(item.sizeBytes);
-                  const dateLabel = new Date(item.timestamp).toLocaleString(undefined, {
-                    month: 'short',
-                    day: 'numeric',
-                    hour: 'numeric',
-                    minute: '2-digit',
-                  });
-                  return (
-                    <div
-                      key={item.id}
-                      className="px-4 py-3.5 flex items-center gap-3"
-                    >
-                      <span className="w-10 h-10 rounded-xl bg-[#F4F4F1] text-[#111111] flex items-center justify-center shrink-0">
-                        {item.kind === 'audio' ? (
-                          <Music className="w-4 h-4" />
-                        ) : (
-                          <Film className="w-4 h-4" />
-                        )}
+              <input
+                type="password"
+                inputMode="numeric"
+                value={adminPinInput}
+                onChange={(e) => {
+                  setAdminPinInput(e.target.value);
+                  setAdminPinError(null);
+                }}
+                placeholder="Enter secret password"
+                className="w-full min-h-[44px] px-3.5 rounded-xl bg-black/30 border border-white/15 text-[15px] focus:outline-none"
+              />
+              {adminPinError && <p className="mt-2 text-[12px] text-[#F43F5E]">{adminPinError}</p>}
+              <button
+                type="button"
+                onClick={() => {
+                  const entered = adminPinInput.trim();
+                  if (entered === ADMIN_SECRET_PIN || isAdminPhoneNumber(entered)) {
+                    setAdminPinPromptOpen(false);
+                    setAdminPinInput('');
+                    setAdminPanelOpen(true);
+                  } else {
+                    setAdminPinError('Wrong password.');
+                  }
+                }}
+                style={{backgroundColor: theme.accent, color: theme.accentText}}
+                className="mt-3 w-full min-h-[44px] rounded-xl text-[14px] font-semibold cursor-pointer"
+              >
+                Unlock
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // GATE 2: First-Time All-Permissions Onboarding Screen (Selectable Checkboxes + Select All)
+  if (!permissionsDone && !adminPanelOpen) {
+    return (
+      <div
+        style={{backgroundColor: theme.bg, color: theme.text}}
+        className="min-h-[100dvh] w-full flex flex-col items-center justify-center p-4 sm:p-6"
+      >
+        <div
+          style={{backgroundColor: theme.surface, borderColor: theme.border}}
+          className="w-full max-w-[480px] rounded-2xl border p-5 sm:p-6 flex flex-col gap-4"
+        >
+          <div className="flex items-center gap-3">
+            <div
+              style={{backgroundColor: theme.surfaceAlt, color: theme.accent}}
+              className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
+            >
+              <Shield className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-[19px] font-bold tracking-tight">Grant App Permissions</h1>
+              <p style={{color: theme.muted}} className="text-[12px]">
+                Select the permissions below to enable local playback, background audio, and vault storage.
+              </p>
+            </div>
+          </div>
+
+          {/* Select All Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              const target = !allPermsChecked;
+              setPermStorage(target);
+              setPermNotif(target);
+              setPermAudio(target);
+              setPermPersist(target);
+            }}
+            style={{backgroundColor: theme.surfaceAlt, borderColor: allPermsChecked ? theme.accent : theme.border}}
+            className="w-full min-h-[48px] px-4 rounded-xl border flex items-center justify-between gap-3 text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3">
+              {allPermsChecked ? (
+                <CheckSquare style={{color: theme.accent}} className="w-5 h-5 shrink-0" />
+              ) : (
+                <Square style={{color: theme.muted}} className="w-5 h-5 shrink-0" />
+              )}
+              <span className="text-[14px] font-semibold">Select All Permissions</span>
+            </div>
+            <span style={{color: theme.accent}} className="text-[12px] font-medium">
+              {[permStorage, permNotif, permAudio, permPersist].filter(Boolean).length}/4 Selected
+            </span>
+          </button>
+
+          {/* Individual Selectable Permission Checkboxes */}
+          <div className="flex flex-col gap-2.5">
+            {[
+              {
+                key: 'storage',
+                checked: permStorage,
+                toggle: () => setPermStorage((v) => !v),
+                icon: FolderOpen,
+                title: 'Video, Audio & Photo Folder Access',
+                desc: 'Scan and play local videos, songs, and save private photos inside Vault.',
+                status: 'Ready',
+              },
+              {
+                key: 'notif',
+                checked: permNotif,
+                toggle: () => setPermNotif((v) => !v),
+                icon: Bell,
+                title: 'Notifications & Update Alerts',
+                desc: 'Show playback notifications and version update notices.',
+                status: notifStatus === 'granted' ? 'Granted' : notifStatus === 'denied' ? 'Blocked' : 'Prompt',
+              },
+              {
+                key: 'audio',
+                checked: permAudio,
+                toggle: () => setPermAudio((v) => !v),
+                icon: Headphones,
+                title: 'Background & Lock-Screen Audio',
+                desc: 'Play video audio in the background or when the phone screen is locked.',
+                status: 'mediaSession' in navigator ? 'Supported' : 'Standard',
+              },
+              {
+                key: 'persist',
+                checked: permPersist,
+                toggle: () => setPermPersist((v) => !v),
+                icon: HardDrive,
+                title: 'Protected Offline Vault Storage',
+                desc: 'Keep your encrypted Secret Vault files and resume times saved.',
+                status: persistGranted ? 'Granted' : 'Enable',
+              },
+            ].map((perm) => {
+              const Icon = perm.icon;
+              return (
+                <button
+                  key={perm.key}
+                  type="button"
+                  onClick={perm.toggle}
+                  style={{
+                    backgroundColor: theme.surfaceAlt,
+                    borderColor: perm.checked ? theme.accent : theme.border,
+                  }}
+                  className="w-full min-h-[56px] p-3.5 rounded-xl border flex items-start gap-3 text-left cursor-pointer"
+                >
+                  {perm.checked ? (
+                    <CheckSquare style={{color: theme.accent}} className="w-5 h-5 shrink-0 mt-0.5" />
+                  ) : (
+                    <Square style={{color: theme.muted}} className="w-5 h-5 shrink-0 mt-0.5" />
+                  )}
+                  <Icon style={{color: theme.muted}} className="w-4 h-4 shrink-0 mt-1" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold leading-tight">{perm.title}</span>
+                      <span style={{color: theme.accent}} className="text-[11px] font-medium shrink-0">
+                        {perm.status}
                       </span>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[14px] font-medium text-[#111111] truncate">
-                          {item.title}
-                        </p>
-                        <p className="mt-0.5 text-[12px] text-[#666662] truncate tabular-nums">
-                          {item.format}
-                          {sizeLabel ? ` · ${sizeLabel}` : ''}
-                          {item.sourceHost ? ` · ${item.sourceHost}` : ''}
-                          {` · ${dateLabel}`}
-                        </p>
-                      </div>
                     </div>
+                    <p style={{color: theme.muted}} className="mt-1 text-[11px] leading-snug">
+                      {perm.desc}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col gap-2 pt-1">
+            <button
+              type="button"
+              disabled={permApplying}
+              onClick={() => void handleGrantSelectedPermissions()}
+              style={{backgroundColor: theme.accent, color: theme.accentText}}
+              className="w-full min-h-[48px] rounded-xl text-[14px] font-bold flex items-center justify-center gap-2 hover:opacity-95 cursor-pointer"
+            >
+              {permApplying ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Grant Selected & Enter App'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                window.localStorage.setItem(PERMISSIONS_DONE_KEY, '1');
+                setPermissionsDone(true);
+              }}
+              style={{color: theme.muted}}
+              className="w-full min-h-[40px] rounded-xl text-[13px] font-medium hover:bg-white/5 cursor-pointer"
+            >
+              Continue to App
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{backgroundColor: theme.bg, color: theme.text}}
+      className="min-h-[100dvh] w-full flex flex-col pb-[74px]"
+    >
+      {/* Hidden Input Elements */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="video/*,audio/*"
+        multiple
+        onChange={handleFileInput}
+        className="hidden"
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        accept="video/*,audio/*"
+        multiple
+        webkitdirectory=""
+        onChange={handleFileInput}
+        className="hidden"
+      />
+      <input
+        ref={vaultInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        onChange={(e) => void handleVaultFileAdd(e)}
+        className="hidden"
+      />
+      <input
+        ref={subtitleInputRef}
+        type="file"
+        accept=".vtt,.srt,text/vtt"
+        onChange={(e) => void handleSubtitlePick(e)}
+        className="hidden"
+      />
+
+      {/* Master Media Playback Controller */}
+      <video
+        ref={videoRef}
+        src={currentItem?.objectUrl}
+        playsInline
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        onTimeUpdate={(e) => {
+          const t = e.currentTarget.currentTime;
+          setCurrentTime(t);
+          if (abStart !== null && abEnd !== null && t >= abEnd) {
+            e.currentTarget.currentTime = abStart;
+          }
+          if (currentItem && t > 2 && Math.floor(t) % 3 === 0) {
+            setResumePositions((prev) => {
+              const next = {...prev, [currentItem.title]: Math.floor(t)};
+              try {
+                window.localStorage.setItem(RESUME_POS_KEY, JSON.stringify(next));
+              } catch {
+                // Ignore
+              }
+              return next;
+            });
+          }
+        }}
+        onLoadedMetadata={(e) => {
+          if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
+        }}
+        onEnded={() => {
+          if (loopMode === 'repeat1' && videoRef.current) {
+            videoRef.current.currentTime = 0;
+            void videoRef.current.play().catch(() => {});
+          } else if (loopMode === 'shuffle' && items.length > 1) {
+            const rand = Math.floor(Math.random() * items.length);
+            playAtIndex(rand, false, true);
+          } else if (loopMode === 'loopAll' && items.length > 1) {
+            playAtIndex((currentIndex + 1) % items.length, false, true);
+          } else {
+            setIsPlaying(false);
+          }
+        }}
+        className="hidden"
+      />
+
+      {/* Top App Bar (PLAYit style, Search COMPLETELY REMOVED per requirement) */}
+      <header className="w-full max-w-[960px] mx-auto px-4 pt-3 pb-2 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[20px] font-bold tracking-tight truncate">local downloader</span>
+          <span className="px-1.5 py-0.5 rounded bg-[#E6C573] text-[#2B1F05] text-[10px] font-extrabold shrink-0">
+            VIP
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={handleCleanJunk}
+            aria-label="Clean cache and junk"
+            title="Clean junk"
+            className="w-10 h-10 rounded-full flex items-center justify-center text-[#EF4444] hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-[18px] h-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setDownloadsModalOpen(true)}
+            aria-label="Downloads and open media"
+            title="Downloads / Open media"
+            className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <Download className="w-[18px] h-[18px]" />
+          </button>
+          <a
+            href={remoteSettings.facebookUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Facebook"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[#3B82F6] hover:bg-white/10 transition-colors"
+          >
+            <FacebookIcon className="w-[18px] h-[18px]" />
+          </a>
+          <a
+            href={remoteSettings.telegramUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Telegram"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[#38BDF8] hover:bg-white/10 transition-colors"
+          >
+            <TelegramIcon className="w-[18px] h-[18px]" />
+          </a>
+        </div>
+      </header>
+
+      {/* TAB 1: VIDEO */}
+      {bottomTab === 'video' && (
+        <main className="w-full max-w-[960px] mx-auto px-4 flex-1">
+          {recentVideos.length > 0 && (
+            <section className="mb-3">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[14px] font-semibold">History</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecentIds([]);
+                    window.localStorage.removeItem(RECENT_IDS_KEY);
+                  }}
+                  aria-label="Clear history"
+                  className="p-2 opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex gap-2.5 overflow-x-auto pb-1">
+                {recentVideos.map((v) => {
+                  const idx = items.findIndex((x) => x.id === v.id);
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => playAtIndex(idx, true)}
+                      style={{backgroundColor: theme.surface, borderColor: theme.border}}
+                      className="w-[144px] h-[84px] rounded-xl border overflow-hidden relative shrink-0 cursor-pointer"
+                    >
+                      {v.thumbnailUrl ? (
+                        <img src={v.thumbnailUrl} alt={v.title} className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center opacity-50">
+                          <Film className="w-6 h-6" />
+                        </div>
+                      )}
+                      <span className="absolute bottom-1.5 right-1.5 bg-black/75 text-white text-[10px] px-1.5 py-0.5 rounded tabular-nums">
+                        ▶ {formatDuration(v.durationSec)}
+                      </span>
+                    </button>
                   );
                 })}
               </div>
-            )}
-          </section>
-        ) : (
-          <section className="w-full flex flex-col gap-4">
-            {/* Top Social Icons Card */}
-            <div className="w-full bg-white rounded-2xl border border-[#E4E4DF] p-5 flex flex-col items-center text-center">
-              <div className="flex items-center gap-4 mb-4">
-                <a
-                  href={remoteSettings.facebookUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="Visit Facebook page"
-                  className="w-14 h-14 rounded-2xl bg-[#EEF4FF] text-[#1877F2] flex items-center justify-center hover:bg-[#E1ECFF] transition-colors"
-                >
-                  <FacebookIcon className="w-7 h-7" />
-                </a>
-                <a
-                  href={remoteSettings.telegramUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="Join Telegram channel"
-                  className="w-14 h-14 rounded-2xl bg-[#EAF6FC] text-[#229ED9] flex items-center justify-center hover:bg-[#DAF0FA] transition-colors"
-                >
-                  <TelegramIcon className="w-7 h-7" />
-                </a>
-              </div>
+            </section>
+          )}
 
-              <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-[#111111]">
-                Follow &amp; Connect
-              </h2>
-              <p className="mt-1 text-[14px] text-[#666662] max-w-[340px]">
-                Tap Facebook or Telegram below to get updates, APK builds, and support directly.
-              </p>
+          {/* Sub-Tabs: Video | Folder | Playlist */}
+          <div className="flex items-center justify-between border-b border-white/10 mb-3">
+            <div className="flex items-center gap-6">
+              {(['video', 'folder', 'playlist'] as const).map((tab) => {
+                const active = videoSubTab === tab;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => {
+                      setVideoSubTab(tab);
+                      if (tab !== 'folder') setSelectedFolderFilter(null);
+                    }}
+                    style={{color: active ? theme.accent : theme.muted}}
+                    className="py-2.5 text-[14px] font-semibold relative capitalize cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {tab}
+                    {active && (
+                      <span
+                        style={{backgroundColor: theme.accent}}
+                        className="absolute bottom-0 left-0 right-0 h-[2.5px] rounded-full"
+                      />
+                    )}
+                  </button>
+                );
+              })}
             </div>
-
-            {/* Direct Links List */}
-            <div className="w-full bg-white rounded-2xl border border-[#E4E4DF] divide-y divide-[#F0F0EC] overflow-hidden">
-              <a
-                href={remoteSettings.facebookUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full px-5 py-4 flex items-center justify-between gap-3 hover:bg-[#FAFAFA] transition-colors"
-              >
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <span className="w-11 h-11 rounded-xl bg-[#EEF4FF] text-[#1877F2] flex items-center justify-center shrink-0">
-                    <FacebookIcon className="w-5 h-5" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-[15px] font-medium text-[#111111]">Facebook</p>
-                    <p className="text-[13px] text-[#666662] truncate">
-                      Open official Facebook page
-                    </p>
-                  </div>
-                </div>
-                <ExternalLink className="w-4 h-4 text-[#8C8C88] shrink-0" />
-              </a>
-
-              <a
-                href={remoteSettings.telegramUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full px-5 py-4 flex items-center justify-between gap-3 hover:bg-[#FAFAFA] transition-colors"
-              >
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <span className="w-11 h-11 rounded-xl bg-[#EAF6FC] text-[#229ED9] flex items-center justify-center shrink-0">
-                    <TelegramIcon className="w-5 h-5" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-[15px] font-medium text-[#111111]">Telegram</p>
-                    <p className="text-[13px] text-[#666662] truncate">
-                      Join official Telegram channel
-                    </p>
-                  </div>
-                </div>
-                <ExternalLink className="w-4 h-4 text-[#8C8C88] shrink-0" />
-              </a>
-            </div>
-          </section>
-        )}
-      </main>
-
-      {/* First-Launch Permission Sheet (Phone Model Style, Quiet) */}
-      {showPermissions && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div
-            onClick={handleSkipPermissions}
-            className="absolute inset-0 bg-black/35"
-          />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="perm-title"
-            className="relative w-full sm:max-w-[400px] bg-white rounded-t-[28px] sm:rounded-[24px] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] border border-[#ECECE8]"
-          >
-            <div className="w-9 h-1 bg-[#DEDED9] rounded-full mx-auto mb-5 sm:hidden" />
-
-            <h2 id="perm-title" className="text-[19px] font-semibold text-[#111111]">
-              App permissions
-            </h2>
-            <p className="mt-1 text-[14px] text-[#666662]">
-              Allow these optional permissions for smoother saving and silent download alerts.
-            </p>
-
-            <div className="mt-5 divide-y divide-[#F1F1EE]">
-              <div className="py-3 flex items-start gap-3.5">
-                <div className="w-9 h-9 rounded-xl bg-[#F4F4F1] flex items-center justify-center shrink-0 text-[#111111]">
-                  <FolderDown className="w-4 h-4" />
-                </div>
-                <div>
-                  <p className="text-[14px] font-medium text-[#111111]">Files &amp; storage</p>
-                  <p className="text-[12px] text-[#666662]">Save downloaded videos and audio to your device.</p>
-                </div>
-              </div>
-
-              <div className="py-3 flex items-start gap-3.5">
-                <div className="w-9 h-9 rounded-xl bg-[#F4F4F1] flex items-center justify-center shrink-0 text-[#111111]">
-                  <Bell className="w-4 h-4" />
-                </div>
-                <div>
-                  <p className="text-[14px] font-medium text-[#111111]">Silent notifications</p>
-                  <p className="text-[12px] text-[#666662]">Show quiet download completion status with no sound.</p>
-                </div>
-              </div>
-
-              <div className="py-3 flex items-start gap-3.5">
-                <div className="w-9 h-9 rounded-xl bg-[#F4F4F1] flex items-center justify-center shrink-0 text-[#111111]">
-                  <Link2 className="w-4 h-4" />
-                </div>
-                <div>
-                  <p className="text-[14px] font-medium text-[#111111]">Share &amp; clipboard</p>
-                  <p className="text-[12px] text-[#666662]">Paste links shared from other apps quickly.</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-6 flex items-center gap-2.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={handleSkipPermissions}
-                className="min-h-[46px] px-4 rounded-xl text-[14px] font-medium text-[#5C5C58] hover:text-[#111111] hover:bg-[#F3F3F0] transition-colors cursor-pointer whitespace-nowrap"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Import videos"
+                className="p-2 opacity-80 hover:opacity-100 cursor-pointer"
               >
-                Not now
+                <Plus className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                disabled={requestingPermissions}
-                onClick={() => void handleGrantPermissions()}
-                className="flex-1 min-h-[46px] px-5 rounded-xl bg-[#111111] text-white text-[14px] font-medium flex items-center justify-center hover:bg-[#262626] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+                onClick={() => setSortAsc((v) => !v)}
+                aria-label="Sort videos"
+                className="p-2 opacity-75 hover:opacity-100 cursor-pointer"
               >
-                {requestingPermissions ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Allow'}
+                <ArrowDownUp className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {videoSubTab === 'folder' && !selectedFolderFilter ? (
+            videoFolders.length === 0 ? (
+              <div
+                style={{backgroundColor: theme.surface, borderColor: theme.border}}
+                className="rounded-2xl border p-6 text-center mt-2"
+              >
+                <FolderOpen style={{color: theme.accent}} className="w-9 h-9 mx-auto mb-2.5" />
+                <p className="text-[15px] font-semibold">No video folders scanned</p>
+                <button
+                  type="button"
+                  onClick={() => void handleFolderScan()}
+                  style={{backgroundColor: theme.accent, color: theme.accentText}}
+                  className="mt-4 min-h-[42px] px-5 rounded-xl text-[13px] font-semibold cursor-pointer"
+                >
+                  Scan Device Folder
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {videoFolders.map(([folderName, list]) => (
+                  <button
+                    key={folderName}
+                    type="button"
+                    onClick={() => setSelectedFolderFilter(folderName)}
+                    style={{backgroundColor: theme.surface, borderColor: theme.border}}
+                    className="w-full p-3.5 rounded-xl border flex items-center justify-between gap-3 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        style={{backgroundColor: theme.surfaceAlt, color: theme.accent}}
+                        className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
+                      >
+                        <FolderOpen className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-semibold truncate">{folderName}</p>
+                        <p style={{color: theme.muted}} className="text-[12px] tabular-nums">
+                          {list.length} {list.length === 1 ? 'video' : 'videos'}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 opacity-60 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            )
+          ) : videoList.length === 0 ? (
+            <div
+              style={{backgroundColor: theme.surface, borderColor: theme.border}}
+              className="rounded-2xl border p-6 text-center mt-2"
+            >
+              <Film style={{color: theme.accent}} className="w-9 h-9 mx-auto mb-2.5" />
+              <p className="text-[16px] font-semibold">
+                {videoSubTab === 'playlist' ? 'No favorite or recent videos yet' : 'Open videos from your phone'}
+              </p>
+              <p style={{color: theme.muted}} className="mt-1 text-[13px]">
+                Select device video files or scan a folder to watch in full PLAYit graphics, extract MP3 audio, or lock behind Vault.
+              </p>
+              <div className="mt-4 grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  style={{backgroundColor: theme.accent, color: theme.accentText}}
+                  className="min-h-[44px] rounded-xl text-[13px] font-semibold cursor-pointer"
+                >
+                  Choose Videos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleFolderScan()}
+                  style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                  className="min-h-[44px] rounded-xl border text-[13px] font-medium cursor-pointer"
+                >
+                  Scan Folder
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {selectedFolderFilter && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedFolderFilter(null)}
+                  style={{color: theme.accent}}
+                  className="self-start flex items-center gap-1.5 text-[13px] font-semibold py-1 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" /> All Folders / {selectedFolderFilter}
+                </button>
+              )}
+
+              {videoList.map((v) => {
+                const idx = items.findIndex((x) => x.id === v.id);
+                return (
+                  <div key={v.id} className="relative flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => playAtIndex(idx, true)}
+                      className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
+                    >
+                      <div
+                        style={{backgroundColor: theme.surface}}
+                        className="w-[126px] h-[72px] rounded-xl overflow-hidden relative shrink-0 border border-white/5"
+                      >
+                        {v.thumbnailUrl ? (
+                          <img src={v.thumbnailUrl} alt={v.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center opacity-50">
+                            <Film className="w-6 h-6" />
+                          </div>
+                        )}
+                        <span className="absolute bottom-1.5 right-1.5 bg-black/75 text-white text-[10px] px-1.5 py-0.5 rounded tabular-nums font-medium">
+                          ▶ {formatDuration(v.durationSec)}
+                        </span>
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[14px] font-medium leading-snug line-clamp-2">{v.title}</p>
+                        <p style={{color: theme.muted}} className="mt-1 text-[12px] tabular-nums">
+                          {v.artistOrMeta} · {v.folderName}
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActionMenuItemId((cur) => (cur === v.id ? null : v.id))}
+                      aria-label="More options"
+                      className="w-10 h-10 rounded-lg hover:bg-white/10 opacity-75 hover:opacity-100 shrink-0 flex items-center justify-center cursor-pointer"
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+
+                    {actionMenuItemId === v.id && (
+                      <div
+                        style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                        className="absolute right-0 top-10 z-30 w-48 rounded-xl border shadow-xl overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionMenuItemId(null);
+                            playAtIndex(idx, true);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5" /> Play Video
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionMenuItemId(null);
+                            setScreenOffMode(true);
+                            playAtIndex(idx, true);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Headphones className="w-3.5 h-3.5" /> Background Play
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionMenuItemId(null);
+                            void handleMakeAudio(v);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Music className="w-3.5 h-3.5" /> Convert to MP3
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleHideMediaToVault(v)}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" /> Hide in Vault
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionMenuItemId(null);
+                            setFileInfoItem(v);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Info className="w-3.5 h-3.5" /> File Info
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveToRecycleBin(v)}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] text-[#F43F5E] hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Move to Recycle Bin
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </main>
+      )}
+
+      {/* TAB 2: MUSIC */}
+      {bottomTab === 'music' && (
+        <main className="w-full max-w-[960px] mx-auto px-4 flex-1">
+          <div className="flex items-center gap-6 border-b border-white/10 overflow-x-auto">
+            {(['all', 'playlist', 'folder', 'album'] as const).map((tab) => {
+              const active = musicSubTab === tab;
+              const label = tab === 'all' ? 'All Songs' : tab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setMusicSubTab(tab)}
+                  style={{color: active ? theme.accent : theme.muted}}
+                  className="py-2.5 text-[14px] font-semibold relative capitalize whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {label}
+                  {active && (
+                    <span
+                      style={{backgroundColor: theme.accent}}
+                      className="absolute bottom-0 left-0 right-0 h-[2.5px] rounded-full"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="py-3 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => {
+                if (musicList.length === 0) {
+                  fileInputRef.current?.click();
+                  return;
+                }
+                const rand = Math.floor(Math.random() * musicList.length);
+                const idx = items.findIndex((x) => x.id === musicList[rand].id);
+                setScreenOffMode(true);
+                playAtIndex(idx, false);
+              }}
+              className="flex items-center gap-2.5 cursor-pointer"
+            >
+              <span
+                style={{backgroundColor: theme.accent, color: theme.accentText}}
+                className="w-8 h-8 rounded-full flex items-center justify-center"
+              >
+                <Shuffle className="w-4 h-4" />
+              </span>
+              <span className="text-[14px] font-semibold tabular-nums">
+                Shuffle all ({musicList.length})
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSortAsc((v) => !v)}
+              aria-label="Sort songs"
+              className="p-2 opacity-75 hover:opacity-100 cursor-pointer"
+            >
+              <ArrowDownUp className="w-4 h-4" />
+            </button>
+          </div>
+
+          {musicList.length === 0 ? (
+            <div
+              style={{backgroundColor: theme.surface, borderColor: theme.border}}
+              className="rounded-2xl border p-6 text-center"
+            >
+              <Music style={{color: theme.accent}} className="w-8 h-8 mx-auto mb-2" />
+              <p className="text-[15px] font-semibold">No songs or audio loaded</p>
+              <p style={{color: theme.muted}} className="mt-1 text-[13px]">
+                Add audio/video files or tap Convert to MP3 on any video.
+              </p>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                style={{backgroundColor: theme.accent, color: theme.accentText}}
+                className="mt-4 min-h-[42px] px-5 rounded-xl text-[13px] font-semibold cursor-pointer"
+              >
+                Choose Files
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col divide-y divide-white/5">
+              {musicList.map((track, idxPos) => {
+                const globalIdx = items.findIndex((x) => x.id === track.id);
+                const isActive = globalIdx === currentIndex;
+                return (
+                  <div key={track.id} className="relative py-3 flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScreenOffMode(true);
+                        playAtIndex(globalIdx, false);
+                      }}
+                      className="flex-1 min-w-0 flex items-center gap-3.5 text-left cursor-pointer"
+                    >
+                      <div className="w-6 flex items-center justify-center shrink-0">
+                        {isActive ? (
+                          <div className="flex items-end gap-[2px] h-4">
+                            <span style={{backgroundColor: theme.accent}} className="w-[3px] h-full eq-bar-1" />
+                            <span style={{backgroundColor: theme.accent}} className="w-[3px] h-full eq-bar-2" />
+                            <span style={{backgroundColor: theme.accent}} className="w-[3px] h-full eq-bar-3" />
+                          </div>
+                        ) : (
+                          <span style={{color: theme.muted}} className="text-[13px] tabular-nums">
+                            {idxPos + 1}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <p
+                          style={{color: isActive ? theme.accent : theme.text}}
+                          className="text-[14px] font-medium truncate"
+                        >
+                          {track.title}
+                        </p>
+                        <p style={{color: theme.muted}} className="text-[12px] truncate mt-0.5 tabular-nums">
+                          {track.folderName} · {formatDuration(track.durationSec)}
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActionMenuItemId((cur) => (cur === track.id ? null : track.id))}
+                      aria-label="Track options"
+                      className="w-10 h-10 opacity-70 hover:opacity-100 flex items-center justify-center cursor-pointer"
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+
+                    {actionMenuItemId === track.id && (
+                      <div
+                        style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                        className="absolute right-0 top-11 z-30 w-44 rounded-xl border shadow-xl overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionMenuItemId(null);
+                            setScreenOffMode(true);
+                            playAtIndex(globalIdx, true);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Headphones className="w-3.5 h-3.5" /> Vinyl Player
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionMenuItemId(null);
+                            toggleFavorite(track.id);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Heart className="w-3.5 h-3.5" />{' '}
+                          {favoriteIds.includes(track.id) ? 'Unfavorite' : 'Favorite'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveToRecycleBin(track)}
+                          className="w-full px-3.5 py-2.5 text-left text-[13px] text-[#F43F5E] hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Move to Bin
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </main>
+      )}
+
+      {/* TAB 3: SECRET VAULT */}
+      {bottomTab === 'vault' && (
+        <main className="w-full max-w-[960px] mx-auto px-4 pt-2 flex-1">
+          {!vaultUnlocked ? (
+            <div
+              style={{backgroundColor: theme.surface, borderColor: theme.border}}
+              className="max-w-[400px] mx-auto mt-6 rounded-2xl border p-6 text-center"
+            >
+              <div
+                style={{backgroundColor: theme.surfaceAlt, color: theme.accent}}
+                className="w-12 h-12 rounded-2xl mx-auto mb-3 flex items-center justify-center"
+              >
+                <Lock className="w-6 h-6" />
+              </div>
+              <h2 className="text-[18px] font-semibold">
+                {vaultPin ? 'Unlock Privacy Vault' : 'Create Privacy Vault PIN'}
+              </h2>
+              <p style={{color: theme.muted}} className="mt-1 text-[13px]">
+                {vaultPin
+                  ? 'Enter your PIN to access hidden photos and private videos.'
+                  : 'Set a 4-digit PIN to safely hide your private photos and videos.'}
+              </p>
+
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                value={vaultPinInput}
+                onChange={(e) => {
+                  setVaultPinInput(e.target.value.replace(/[^0-9]/g, ''));
+                  setVaultPinError(null);
+                }}
+                placeholder="Enter 4-digit PIN"
+                className="mt-4 w-full min-h-[46px] px-4 rounded-xl bg-black/30 border border-white/15 text-center text-[18px] tracking-widest focus:outline-none"
+              />
+              {vaultPinError && <p className="mt-2 text-[12px] text-[#F43F5E]">{vaultPinError}</p>}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!vaultPin) {
+                    if (vaultPinInput.length < 4) {
+                      setVaultPinError('Enter at least 4 digits.');
+                      return;
+                    }
+                    window.localStorage.setItem(VAULT_PIN_KEY, vaultPinInput);
+                    setVaultPin(vaultPinInput);
+                    setVaultPinInput('');
+                    setVaultUnlocked(true);
+                  } else if (vaultPinInput === vaultPin) {
+                    setVaultPinInput('');
+                    setVaultUnlocked(true);
+                  } else {
+                    setVaultPinError('Incorrect Vault PIN.');
+                  }
+                }}
+                style={{backgroundColor: theme.accent, color: theme.accentText}}
+                className="mt-4 w-full min-h-[44px] rounded-xl text-[14px] font-semibold cursor-pointer"
+              >
+                {vaultPin ? 'Unlock Vault' : 'Save PIN & Open'}
+              </button>
+            </div>
+          ) : (
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h2 className="text-[17px] font-semibold flex items-center gap-2">
+                    <Shield style={{color: theme.accent}} className="w-4 h-4" />
+                    Secret Photo &amp; Video Vault
+                  </h2>
+                  <p style={{color: theme.muted}} className="text-[12px]">
+                    {vaultItems.length} hidden {vaultItems.length === 1 ? 'item' : 'items'} stored privately
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => vaultInputRef.current?.click()}
+                    style={{backgroundColor: theme.accent, color: theme.accentText}}
+                    className="min-h-[38px] px-3 rounded-lg text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Hide Files
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVaultUnlocked(false)}
+                    style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                    className="min-h-[38px] px-3 rounded-lg border text-[12px] cursor-pointer"
+                  >
+                    Lock
+                  </button>
+                </div>
+              </div>
+
+              {vaultItems.length === 0 ? (
+                <div
+                  style={{backgroundColor: theme.surface, borderColor: theme.border}}
+                  className="rounded-2xl border p-6 text-center"
+                >
+                  <EyeOff style={{color: theme.muted}} className="w-8 h-8 mx-auto mb-2" />
+                  <p className="text-[14px] font-medium">No hidden photos or videos yet</p>
+                  <p style={{color: theme.muted}} className="mt-1 text-[12px]">
+                    Tap Hide Files to keep private photos and videos safely locked behind your PIN.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {vaultItems.map((vi) => {
+                    const url = vaultUrls[vi.id];
+                    return (
+                      <div
+                        key={vi.id}
+                        style={{backgroundColor: theme.surface, borderColor: theme.border}}
+                        className="rounded-xl border overflow-hidden flex flex-col"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setVaultPreviewItem(vi)}
+                          className="aspect-video bg-black relative overflow-hidden cursor-pointer"
+                        >
+                          {vi.kind === 'photo' && url ? (
+                            <img src={url} alt={vi.name} className="w-full h-full object-cover" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-white/70">
+                              <Film className="w-7 h-7" />
+                            </div>
+                          )}
+                          <span className="absolute top-1.5 left-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1">
+                            {vi.kind === 'photo' ? <ImageIcon className="w-3 h-3" /> : <Film className="w-3 h-3" />}
+                            {vi.kind === 'photo' ? 'Photo' : 'Video'}
+                          </span>
+                        </button>
+                        <div className="p-2 flex items-center justify-between gap-2">
+                          <span className="text-[11px] truncate">{vi.name}</span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await deleteVaultItem(vi.id);
+                              await refreshVault();
+                              showToast('Removed from Vault.');
+                            }}
+                            aria-label="Remove from Vault"
+                            className="p-1.5 opacity-70 hover:text-[#F43F5E] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </main>
+      )}
+
+      {/* TAB 4: ME (PLAYit 4x2 Feature Grid, VIP Activated Banner, Settings, Recycle Bin, Secret 5-tap Admin) */}
+      {bottomTab === 'me' && (
+        <main className="w-full max-w-[960px] mx-auto px-4 pt-2 flex flex-col gap-3.5 flex-1">
+          {/* Profile + VIP Activated Banner */}
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="rounded-2xl border p-4 flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <img src={APP_LOGO_SRC} alt="Profile" className="w-12 h-12 rounded-xl object-cover shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[15px] font-semibold truncate">
+                  {signedPhone?.flag} {signedPhone?.fullPhone}
+                </p>
+                <p style={{color: theme.muted}} className="text-[12px] truncate">
+                  {signedPhone?.countryName} · Signed-in Member
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-[#E6C573] text-[#2A1F05] text-[11px] font-extrabold shrink-0">
+              VIP Activated
+            </span>
+          </div>
+
+          {/* 4x2 PLAYit Feature Grid */}
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="rounded-2xl border p-3.5 grid grid-cols-4 gap-2.5"
+          >
+            {[
+              {
+                label: 'Downloads',
+                icon: Download,
+                color: '#3B82F6',
+                onClick: () => setDownloadsModalOpen(true),
+              },
+              {
+                label: 'MP3 Convert',
+                icon: Music,
+                color: '#00D65B',
+                onClick: () => {
+                  const firstVid = items.find((i) => !i.isAudioOnly);
+                  if (firstVid) void handleMakeAudio(firstVid);
+                  else fileInputRef.current?.click();
+                },
+              },
+              {
+                label: 'Privacy',
+                icon: Lock,
+                color: '#F59E0B',
+                onClick: () => setBottomTab('vault'),
+              },
+              {
+                label: 'File Transfer',
+                icon: ArrowLeftRight,
+                color: '#8B5CF6',
+                onClick: () => void handleShareAppOrItem('local downloader Media Transfer'),
+              },
+              {
+                label: 'Media Manage',
+                icon: FolderOpen,
+                color: '#10B981',
+                onClick: () => {
+                  setBottomTab('video');
+                  setVideoSubTab('folder');
+                },
+              },
+              {
+                label: 'Theme',
+                icon: Palette,
+                color: '#EC4899',
+                onClick: () => setMeThemesExpanded((v) => !v),
+              },
+              {
+                label: 'History',
+                icon: History,
+                color: '#06B6D4',
+                onClick: () => setHistoryModalOpen(true),
+              },
+              {
+                label: 'Clean',
+                icon: Eraser,
+                color: '#EF4444',
+                onClick: handleCleanJunk,
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={item.onClick}
+                  className="py-2.5 px-1 rounded-xl hover:bg-white/5 flex flex-col items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <div
+                    style={{backgroundColor: theme.surfaceAlt, color: item.color}}
+                    className="w-10 h-10 rounded-xl flex items-center justify-center"
+                  >
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <span className="text-[11px] font-medium text-center leading-tight">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Theme Center (Expandable from Theme Button or always openable) */}
+          {meThemesExpanded && (
+            <div
+              style={{backgroundColor: theme.surface, borderColor: theme.border}}
+              className="rounded-2xl border p-4"
+            >
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <Palette style={{color: theme.accent}} className="w-4 h-4" />
+                  <h2 className="text-[15px] font-semibold">Theme Center</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMeThemesExpanded(false)}
+                  className="p-1 opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {APP_THEMES.map((t) => {
+                  const active = t.id === theme.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setThemeId(t.id)}
+                      style={{
+                        backgroundColor: t.surfaceAlt,
+                        borderColor: active ? t.accent : theme.border,
+                      }}
+                      className="p-3 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          style={{backgroundColor: t.bg, borderColor: t.accent}}
+                          className="w-7 h-7 rounded-lg border-2 flex items-center justify-center"
+                        >
+                          <span style={{backgroundColor: t.accent}} className="w-2.5 h-2.5 rounded-full" />
+                        </span>
+                        <span style={{color: t.text}} className="text-[13px] font-medium">
+                          {t.name}
+                        </span>
+                      </div>
+                      {active && <Check style={{color: t.accent}} className="w-4 h-4" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* PLAYit ME Menu Rows */}
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="rounded-2xl border divide-y divide-white/5 overflow-hidden"
+          >
+            <button
+              type="button"
+              onClick={() => setSettingsModalOpen(true)}
+              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3">
+                <Settings style={{color: theme.accent}} className="w-4 h-4" />
+                <span className="text-[14px] font-medium">Settings (Permissions &amp; Playback)</span>
+              </div>
+              <ChevronRight className="w-4 h-4 opacity-50" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRecycleModalOpen(true)}
+              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3">
+                <Trash2 className="w-4 h-4 text-[#EF4444]" />
+                <span className="text-[14px] font-medium">Recycle Bin</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span style={{color: theme.muted}} className="text-[12px] tabular-nums">
+                  {recycleBin.length} · {formatBytes(totalRecycleBytes)}
+                </span>
+                <ChevronRight className="w-4 h-4 opacity-50" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleShareAppOrItem('local downloader VIP')}
+              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3">
+                <Share2 style={{color: '#E6C573'}} className="w-4 h-4" />
+                <span className="text-[14px] font-medium">Share to get VIP</span>
+              </div>
+              <ChevronRight className="w-4 h-4 opacity-50" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHelpModalOpen(true)}
+              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3">
+                <Info style={{color: theme.muted}} className="w-4 h-4" />
+                <span className="text-[14px] font-medium">Help &amp; Feedback</span>
+              </div>
+              <ChevronRight className="w-4 h-4 opacity-50" />
+            </button>
+
+            {isAdminPhoneNumber(signedPhone?.fullPhone) && (
+              <button
+                type="button"
+                onClick={() => setAdminPanelOpen(true)}
+                className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3">
+                  <Shield style={{color: theme.accent}} className="w-4 h-4" />
+                  <span style={{color: theme.accent}} className="text-[14px] font-semibold">
+                    Admin Panel
+                  </span>
+                </div>
+                <ChevronRight className="w-4 h-4 opacity-50" />
+              </button>
+            )}
+          </div>
+
+          {/* Secret 5-tap version footer — 1-tap if logged in with 01332756124 */}
+          <button
+            type="button"
+            onClick={() => {
+              if (isAdminPhoneNumber(signedPhone?.fullPhone)) {
+                setAdminPanelOpen(true);
+                return;
+              }
+              const next = secretTapCount + 1;
+              if (next >= 5) {
+                setSecretTapCount(0);
+                setAdminPinPromptOpen(true);
+              } else {
+                setSecretTapCount(next);
+              }
+            }}
+            style={{color: theme.muted}}
+            className="py-3 text-center text-[12px] opacity-65 cursor-default select-none"
+          >
+            About · local downloader v1.0.15
+          </button>
+        </main>
+      )}
+
+      {/* Sticky Mini Player Bar */}
+      {currentItem && !playerExpanded && (
+        <div
+          style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+          className="fixed bottom-[56px] left-0 right-0 z-30 border-t px-3.5 py-2"
+        >
+          <div className="max-w-[960px] mx-auto flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setPlayerExpanded(true)}
+              className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
+            >
+              <div className="w-9 h-9 rounded-full bg-black border border-white/15 flex items-center justify-center shrink-0">
+                <Disc3 className={`w-6 h-6 text-[#9BA0A8] ${isPlaying ? 'animate-spin' : ''}`} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[13px] font-medium truncate">{currentItem.title}</p>
+                <p style={{color: theme.muted}} className="text-[11px] truncate">
+                  {screenOffMode ? 'Background Audio Active' : currentItem.artistOrMeta}
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => togglePlayPause()}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
+            >
+              {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                videoRef.current?.pause();
+                setCurrentIndex(-1);
+                setScreenOffMode(false);
+              }}
+              aria-label="Close mini player"
+              className="w-9 h-9 rounded-full flex items-center justify-center opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Navigation Bar */}
+      <nav
+        style={{backgroundColor: theme.surface, borderColor: theme.border}}
+        className="fixed bottom-0 left-0 right-0 z-40 h-[56px] border-t flex items-center justify-around"
+      >
+        {(
+          [
+            {id: 'video', label: 'VIDEO', icon: Play},
+            {id: 'music', label: 'MUSIC', icon: Music},
+            {id: 'vault', label: 'VAULT', icon: Lock},
+            {id: 'me', label: 'ME', icon: User},
+          ] as const
+        ).map((nav) => {
+          const Icon = nav.icon;
+          const active = bottomTab === nav.id;
+          return (
+            <button
+              key={nav.id}
+              type="button"
+              onClick={() => setBottomTab(nav.id)}
+              style={{color: active ? theme.accent : theme.muted}}
+              className="flex-1 h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer"
+            >
+              <Icon className="w-[18px] h-[18px]" />
+              <span className="text-[10px] font-semibold tracking-wide">{nav.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Full Expanded PLAYit Video & Vinyl Audio Player Overlay */}
+      {playerExpanded && currentItem && (
+        <div ref={playerOverlayRef} className="fixed inset-0 z-50 bg-[#0A0A0C] text-white flex flex-col">
+          {/* Top Bar */}
+          {!playerLocked && (
+            <div className="px-3 py-2.5 flex items-center justify-between gap-1.5 bg-black/75 z-20">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsFullscreen(false);
+                  setPlayerExpanded(false);
+                }}
+                aria-label="Back"
+                className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <p className="flex-1 text-[14px] font-semibold truncate">{currentItem.title}</p>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setHdrEnabled((v) => !v)}
+                  style={hdrEnabled ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
+                  className="h-8 px-2 rounded-lg bg-white/10 text-[11px] font-bold cursor-pointer"
+                >
+                  HDR
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (subtitleCues.length > 0) {
+                      setSubtitleCues([]);
+                      setSubtitleName(null);
+                      showToast('Subtitles turned off.');
+                    } else {
+                      subtitleInputRef.current?.click();
+                    }
+                  }}
+                  style={subtitleCues.length > 0 ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
+                  aria-label="Subtitles"
+                  title={subtitleName || 'Load subtitles (.vtt / .srt)'}
+                  className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
+                >
+                  <Subtitles className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScreenOffMode((v) => !v)}
+                  style={screenOffMode ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
+                  aria-label="Vinyl Audio Mode"
+                  className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
+                >
+                  <Headphones className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQueueOpen(true)}
+                  aria-label="Queue"
+                  className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
+                >
+                  <ListVideo className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMoreToolsOpen(true)}
+                  aria-label="More player tools"
+                  className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
+                >
+                  <MoreVertical className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Center Viewport */}
+          <div className="flex-1 relative flex items-center justify-center bg-black overflow-hidden">
+            {currentItem.isAudioOnly || screenOffMode ? (
+              /* PLAYit Vinyl Audio Stage */
+              <div className="flex flex-col items-center text-center p-6 max-w-[380px]">
+                <div className="w-36 h-36 rounded-full bg-[#18191E] border-4 border-white/10 shadow-2xl flex items-center justify-center mb-5 relative">
+                  <Disc3
+                    style={{color: theme.accent}}
+                    className={`w-24 h-24 ${isPlaying ? 'animate-spin' : ''}`}
+                  />
+                </div>
+                <p className="text-[16px] font-semibold line-clamp-1">{currentItem.title}</p>
+                <p className="mt-1.5 text-[12px] text-[#9BA0A8] leading-relaxed">
+                  Audio can be background played while using other apps or lock screen
+                </p>
+
+                <div className="mt-5 grid grid-cols-2 gap-2.5 w-full">
+                  {!currentItem.isAudioOnly && (
+                    <button
+                      type="button"
+                      onClick={() => setScreenOffMode(false)}
+                      className="min-h-[42px] px-3 rounded-xl bg-white/10 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" /> Back to video
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={convertingAudio}
+                    onClick={() => void handleMakeAudio()}
+                    className="min-h-[42px] px-3 rounded-xl bg-white/10 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {convertingAudio ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Music className="w-3.5 h-3.5" />}
+                    Save to mp3
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlayerExpanded(false);
+                      setBottomTab('me');
+                      setMeThemesExpanded(true);
+                    }}
+                    className="min-h-[42px] px-3 rounded-xl bg-white/10 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Palette className="w-3.5 h-3.5" /> Style Center
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScreenOffMode((v) => !v)}
+                    style={screenOffMode ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
+                    className="min-h-[42px] px-3 rounded-xl bg-white/10 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer col-span-2"
+                  >
+                    <Headphones className="w-3.5 h-3.5" />
+                    {screenOffMode ? 'Background Play Active' : 'Turn on background play'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <video
+                  ref={(el) => {
+                    previewVideoRef.current = el;
+                    if (el && videoRef.current && Math.abs(el.currentTime - videoRef.current.currentTime) > 0.4) {
+                      el.currentTime = videoRef.current.currentTime;
+                    }
+                    if (el) {
+                      el.playbackRate = playbackSpeed;
+                      if (isPlaying && el.paused) void el.play().catch(() => {});
+                      if (!isPlaying && !el.paused) el.pause();
+                    }
+                  }}
+                  src={currentItem.objectUrl}
+                  muted
+                  playsInline
+                  autoPlay
+                  style={{
+                    filter: `brightness(${brightness}%) ${hdrEnabled ? 'contrast(1.18) saturate(1.22)' : ''}`,
+                  }}
+                  className={`transition-all ${
+                    compactScreen ? 'w-[72%] max-h-[58%] rounded-xl border border-white/15' : 'w-full h-full'
+                  } ${fillScale ? 'object-cover' : 'object-contain'} ${mirrorMode ? '-scale-x-100' : ''}`}
+                />
+
+                {nightMode && <div className="pointer-events-none absolute inset-0 bg-[#F59E0B]/15 mix-blend-multiply" />}
+
+                {activeSubtitleText && (
+                  <div className="pointer-events-none absolute bottom-10 left-4 right-4 text-center">
+                    <span className="inline-block bg-black/75 text-white px-3 py-1.5 rounded-lg text-[13px] whitespace-pre-line">
+                      {activeSubtitleText}
+                    </span>
+                  </div>
+                )}
+
+                {/* Left Floating Viewport Controls: Mute + Lock */}
+                {!playerLocked ? (
+                  <div className="absolute left-3 top-1/2 -translate-y-1/2 flex flex-col gap-2.5 z-10">
+                    <button
+                      type="button"
+                      onClick={() => setIsMuted((v) => !v)}
+                      aria-label={isMuted ? 'Unmute' : 'Mute'}
+                      className="w-10 h-10 rounded-full bg-black/60 border border-white/15 flex items-center justify-center cursor-pointer"
+                    >
+                      {isMuted ? <VolumeX className="w-4 h-4 text-[#EF4444]" /> : <Volume2 className="w-4 h-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPlayerLocked(true)}
+                      aria-label="Lock screen"
+                      className="w-10 h-10 rounded-full bg-black/60 border border-white/15 flex items-center justify-center cursor-pointer"
+                    >
+                      <Lock className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setPlayerLocked(false)}
+                    className="absolute left-4 top-1/2 -translate-y-1/2 px-3.5 py-2.5 rounded-full bg-black/80 border border-white/25 text-[12px] font-semibold flex items-center gap-1.5 z-20 cursor-pointer"
+                  >
+                    <Unlock className="w-4 h-4" /> Unlock
+                  </button>
+                )}
+
+                {/* Right Floating Viewport Controls: Clip Snapshot + PiP */}
+                {!playerLocked && (
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2 flex flex-col gap-2.5 z-10">
+                    <button
+                      type="button"
+                      onClick={handleClipSnapshot}
+                      aria-label="Clip snapshot"
+                      title="Save frame snapshot"
+                      className="w-10 h-10 rounded-full bg-black/60 border border-white/15 flex items-center justify-center cursor-pointer"
+                    >
+                      <Scissors className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleTogglePip()}
+                      aria-label="Picture in Picture"
+                      className="w-10 h-10 rounded-full bg-black/60 border border-white/15 flex items-center justify-center cursor-pointer"
+                    >
+                      <PictureInPicture2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Resume Banner */}
+            {resumeBannerSec !== null && !playerLocked && (
+              <div className="absolute bottom-3 left-3 right-3 sm:left-auto sm:right-auto bg-black/85 border border-white/15 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3 z-20">
+                <span className="text-[12px]">
+                  Continue from {formatDuration(resumeBannerSec)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (videoRef.current) videoRef.current.currentTime = 0;
+                    setCurrentTime(0);
+                    setResumeBannerSec(null);
+                  }}
+                  style={{color: theme.accent}}
+                  className="text-[12px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> START OVER
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom PLAYit Transport Controls */}
+          {!playerLocked && (
+            <div className="p-3.5 bg-[#121317] border-t border-white/10">
+              <div className="flex items-center gap-2.5">
+                <span className="text-[11px] tabular-nums w-11">{formatDuration(currentTime)}</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(duration || currentItem.durationSec || 0, 1)}
+                  step={0.25}
+                  value={currentTime}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    setCurrentTime(val);
+                    if (videoRef.current) videoRef.current.currentTime = val;
+                  }}
+                  className="flex-1 accent-[#00D65B] cursor-pointer"
+                />
+                <span className="text-[11px] tabular-nums w-11 text-right">
+                  {formatDuration(duration || currentItem.durationSec || 0)}
+                </span>
+              </div>
+
+              <div className="mt-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => playAtIndex((currentIndex - 1 + items.length) % items.length, true, true)}
+                    aria-label="Previous"
+                    className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                  >
+                    <SkipBack className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    style={{backgroundColor: theme.accent, color: theme.accentText}}
+                    className="w-11 h-11 rounded-full flex items-center justify-center cursor-pointer"
+                  >
+                    {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => playAtIndex((currentIndex + 1) % items.length, true, true)}
+                    aria-label="Next"
+                    className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                  >
+                    <SkipForward className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextIdx = (SPEED_OPTIONS.indexOf(playbackSpeed) + 1) % SPEED_OPTIONS.length;
+                      setPlaybackSpeed(SPEED_OPTIONS[nextIdx]);
+                    }}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-white/20 text-[11px] font-semibold tabular-nums cursor-pointer"
+                  >
+                    {playbackSpeed}x
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCompactScreen((v) => !v)}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-white/20 text-[11px] font-medium cursor-pointer"
+                  >
+                    {compactScreen ? 'Std' : 'Small'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFillScale((v) => !v)}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-white/20 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                  >
+                    <Ratio className="w-3.5 h-3.5" />
+                    {fillScale ? 'Fill' : 'Fit'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleFullscreen}
+                    aria-label="Fullscreen"
+                    className="w-9 h-[34px] rounded-lg border border-white/20 flex items-center justify-center cursor-pointer"
+                  >
+                    {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Player Queue Drawer */}
+          {queueOpen && (
+            <div className="fixed inset-0 z-50 bg-black/75 flex items-end justify-center">
+              <div className="w-full max-w-[540px] max-h-[70dvh] bg-[#16171A] border-t border-white/15 rounded-t-2xl flex flex-col overflow-hidden">
+                <div className="p-4 border-b border-white/10 flex items-center justify-between">
+                  <h3 className="text-[15px] font-semibold">Playing Queue ({items.length})</h3>
+                  <button
+                    type="button"
+                    onClick={() => setQueueOpen(false)}
+                    className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="flex-1 overflow-y-auto divide-y divide-white/5 p-2">
+                  {items.map((it, idx) => (
+                    <button
+                      key={it.id}
+                      type="button"
+                      onClick={() => {
+                        setQueueOpen(false);
+                        playAtIndex(idx, true, true);
+                      }}
+                      className="w-full px-3 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-white/5 rounded-xl cursor-pointer"
+                    >
+                      <span
+                        style={{color: idx === currentIndex ? theme.accent : '#FFFFFF'}}
+                        className="text-[13px] font-medium truncate"
+                      >
+                        {idx + 1}. {it.title}
+                      </span>
+                      <span className="text-[11px] text-[#9BA0A8] tabular-nums shrink-0">
+                        {formatDuration(it.durationSec)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* More Tools Bottom Sheet */}
+          {moreToolsOpen && (
+            <div className="fixed inset-0 z-50 bg-black/75 flex items-end justify-center">
+              <div className="w-full max-w-[560px] max-h-[82dvh] bg-[#16171A] border-t border-white/15 rounded-t-2xl p-4 flex flex-col gap-4 overflow-y-auto">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[16px] font-semibold">Player Tools</h3>
+                  <button
+                    type="button"
+                    onClick={() => setMoreToolsOpen(false)}
+                    className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Live Brightness Slider */}
+                <div className="flex items-center gap-3 bg-white/5 p-3 rounded-xl">
+                  <Sun className="w-4 h-4 text-[#FBBF24] shrink-0" />
+                  <span className="text-[12px] font-medium w-20 shrink-0">Brightness</span>
+                  <input
+                    type="range"
+                    min={40}
+                    max={140}
+                    value={brightness}
+                    onChange={(e) => setBrightness(Number(e.target.value))}
+                    className="flex-1 accent-[#00D65B] cursor-pointer"
+                  />
+                  <span className="text-[11px] tabular-nums w-10 text-right">{brightness}%</span>
+                </div>
+
+                {/* Grid of Tools */}
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  {[
+                    {
+                      label: `EQ: ${eqPreset}`,
+                      icon: Sliders,
+                      active: eqPreset !== 'Normal',
+                      onClick: () => {
+                        const i = EQ_PRESETS.indexOf(eqPreset);
+                        const next = EQ_PRESETS[(i + 1) % EQ_PRESETS.length];
+                        setEqPreset(next);
+                        showToast(`Equalizer: ${next}`);
+                      },
+                    },
+                    {
+                      label:
+                        loopMode === 'once'
+                          ? 'Play Once'
+                          : loopMode === 'repeat1'
+                            ? 'Repeat 1'
+                            : loopMode === 'loopAll'
+                              ? 'Loop All'
+                              : 'Shuffle',
+                      icon: Repeat,
+                      active: loopMode !== 'once',
+                      onClick: () => {
+                        const order: LoopMode[] = ['once', 'repeat1', 'loopAll', 'shuffle'];
+                        const next = order[(order.indexOf(loopMode) + 1) % order.length];
+                        setLoopMode(next);
+                      },
+                    },
+                    {
+                      label: sleepTimerMin > 0 ? `Timer ${sleepTimerMin}m` : 'Sleep Timer',
+                      icon: Timer,
+                      active: sleepTimerMin > 0,
+                      onClick: () => {
+                        const opts = [0, 15, 30, 60];
+                        const next = opts[(opts.indexOf(sleepTimerMin) + 1) % opts.length];
+                        setSleepTimerMin(next);
+                        setSleepEndsAt(next > 0 ? Date.now() + next * 60000 : null);
+                        showToast(next > 0 ? `Sleep timer set for ${next} min.` : 'Sleep timer off.');
+                      },
+                    },
+                    {
+                      label: nightMode ? 'Night ON' : 'Night Mode',
+                      icon: Moon,
+                      active: nightMode,
+                      onClick: () => setNightMode((v) => !v),
+                    },
+                    {
+                      label: mirrorMode ? 'Mirror ON' : 'Mirror',
+                      icon: ArrowLeftRight,
+                      active: mirrorMode,
+                      onClick: () => setMirrorMode((v) => !v),
+                    },
+                    {
+                      label:
+                        abStart === null
+                          ? 'AB Repeat'
+                          : abEnd === null
+                            ? 'Set B'
+                            : 'Clear AB',
+                      icon: RotateCcw,
+                      active: abStart !== null,
+                      onClick: () => {
+                        if (abStart === null) {
+                          setAbStart(currentTime);
+                          showToast(`Point A set at ${formatDuration(currentTime)}`);
+                        } else if (abEnd === null) {
+                          if (currentTime > abStart + 0.5) {
+                            setAbEnd(currentTime);
+                            showToast(`AB loop set (${formatDuration(abStart)} - ${formatDuration(currentTime)})`);
+                          } else {
+                            setAbStart(null);
+                          }
+                        } else {
+                          setAbStart(null);
+                          setAbEnd(null);
+                          showToast('AB Repeat cleared.');
+                        }
+                      },
+                    },
+                    {
+                      label: favoriteIds.includes(currentItem.id) ? 'Favorited' : 'Favorite',
+                      icon: Heart,
+                      active: favoriteIds.includes(currentItem.id),
+                      onClick: () => toggleFavorite(currentItem.id),
+                    },
+                    {
+                      label: hwDecoder ? 'HW Decoder' : 'SW Decoder',
+                      icon: HardDrive,
+                      active: hwDecoder,
+                      onClick: () => {
+                        setHwDecoder((v) => !v);
+                        showToast(!hwDecoder ? 'Hardware Decoder active' : 'Software Decoder active');
+                      },
+                    },
+                    {
+                      label: 'Share',
+                      icon: Share2,
+                      active: false,
+                      onClick: () => void handleShareAppOrItem(currentItem.title),
+                    },
+                    {
+                      label: 'File Info',
+                      icon: Info,
+                      active: false,
+                      onClick: () => {
+                        setMoreToolsOpen(false);
+                        setFileInfoItem(currentItem);
+                      },
+                    },
+                  ].map((tool) => {
+                    const Icon = tool.icon;
+                    return (
+                      <button
+                        key={tool.label}
+                        type="button"
+                        onClick={tool.onClick}
+                        style={tool.active ? {borderColor: theme.accent, color: theme.accent} : undefined}
+                        className="min-h-[64px] p-2 rounded-xl bg-white/5 border border-white/10 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer"
+                      >
+                        <Icon className="w-4 h-4" />
+                        <span className="text-[11px] font-medium leading-tight">{tool.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Downloads / Open Media Modal */}
+      {downloadsModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="w-full max-w-[440px] rounded-2xl border p-5 flex flex-col gap-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[16px] font-semibold">Downloads &amp; Local Media</h3>
+              <button
+                type="button"
+                onClick={() => setDownloadsModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p style={{color: theme.muted}} className="text-[13px]">
+              Loaded in library: {items.length} file(s) · Converted audio tracks:{' '}
+              {items.filter((i) => i.folderName === 'Extracted Audio').length}
+            </p>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setDownloadsModalOpen(false);
+                  fileInputRef.current?.click();
+                }}
+                style={{backgroundColor: theme.accent, color: theme.accentText}}
+                className="min-h-[44px] rounded-xl text-[13px] font-semibold cursor-pointer"
+              >
+                Pick Files
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDownloadsModalOpen(false);
+                  void handleFolderScan();
+                }}
+                style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                className="min-h-[44px] rounded-xl border text-[13px] font-medium cursor-pointer"
+              >
+                Scan Folder
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Snaptube-Style Compact Bottom Sheet (Opens Immediately on Share) */}
-      {sheetOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      {/* File Info Modal */}
+      {fileInfoItem && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div
-            onClick={() => {
-              if (!downloading) {
-                setSheetOpen(false);
-                setResult(null);
-                setSheetError(null);
-              }
-            }}
-            className="absolute inset-0 bg-black/35"
-          />
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-label="Download options"
-            className="relative w-full sm:max-w-[420px] bg-white rounded-t-[28px] sm:rounded-[24px] p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] border border-[#ECECE8]"
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="w-full max-w-[380px] rounded-2xl border p-5 flex flex-col gap-2.5"
           >
-            {/* Mobile Sheet Handle */}
-            <div className="w-9 h-1 bg-[#DEDED9] rounded-full mx-auto mb-4 sm:hidden" />
-
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-[17px] font-semibold text-[#111111]">Download</h2>
+            <div className="flex items-center justify-between mb-1">
+              <h3 className="text-[16px] font-semibold">File Info</h3>
               <button
                 type="button"
-                disabled={downloading}
-                onClick={() => {
-                  setSheetOpen(false);
-                  setResult(null);
-                  setSheetError(null);
-                }}
-                aria-label="Close"
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-[#F4F4F1] text-[#5C5C58] hover:text-[#111111] transition-colors cursor-pointer"
+                onClick={() => setFileInfoItem(null)}
+                className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[13px] font-medium break-all">{fileInfoItem.title}</p>
+            <div style={{color: theme.muted}} className="text-[12px] flex flex-col gap-1 tabular-nums">
+              <span>Folder: {fileInfoItem.folderName}</span>
+              <span>Duration: {formatDuration(fileInfoItem.durationSec)}</span>
+              <span>Size: {formatBytes(fileInfoItem.sizeBytes)}</span>
+              <span>
+                Resolution:{' '}
+                {fileInfoItem.width > 0 ? `${fileInfoItem.width} × ${fileInfoItem.height}` : 'Audio'}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Recycle Bin Modal */}
+      {recycleModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="w-full max-w-[460px] max-h-[80dvh] rounded-2xl border flex flex-col overflow-hidden"
+          >
+            <div className="p-4 border-b border-white/10 flex items-center justify-between">
+              <h3 className="text-[16px] font-semibold">Recycle Bin ({recycleBin.length})</h3>
+              <button
+                type="button"
+                onClick={() => setRecycleModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
+              {recycleBin.length === 0 ? (
+                <p style={{color: theme.muted}} className="py-8 text-center text-[13px]">
+                  Recycle Bin is empty.
+                </p>
+              ) : (
+                recycleBin.map((it) => (
+                  <div
+                    key={it.id}
+                    style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                    className="p-3 rounded-xl border flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium truncate">{it.title}</p>
+                      <p style={{color: theme.muted}} className="text-[11px] tabular-nums">
+                        {formatBytes(it.sizeBytes)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => restoreFromRecycleBin(it)}
+                      style={{backgroundColor: theme.accent, color: theme.accentText}}
+                      className="px-3 py-1.5 rounded-lg text-[12px] font-semibold shrink-0 cursor-pointer"
+                    >
+                      Restore
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+            {recycleBin.length > 0 && (
+              <div className="p-3 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={handleCleanJunk}
+                  className="w-full min-h-[40px] rounded-xl bg-[#EF4444] text-white text-[13px] font-semibold cursor-pointer"
+                >
+                  Empty Recycle Bin ({formatBytes(totalRecycleBytes)})
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Watch History Modal */}
+      {historyModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="w-full max-w-[440px] max-h-[80dvh] rounded-2xl border flex flex-col overflow-hidden"
+          >
+            <div className="p-4 border-b border-white/10 flex items-center justify-between">
+              <h3 className="text-[16px] font-semibold">Watch History ({recentVideos.length})</h3>
+              <button
+                type="button"
+                onClick={() => setHistoryModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
+              {recentVideos.length === 0 ? (
+                <p style={{color: theme.muted}} className="py-8 text-center text-[13px]">
+                  No watched videos yet.
+                </p>
+              ) : (
+                recentVideos.map((v) => {
+                  const idx = items.findIndex((x) => x.id === v.id);
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => {
+                        setHistoryModalOpen(false);
+                        playAtIndex(idx, true);
+                      }}
+                      style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                      className="p-3 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer"
+                    >
+                      <span className="text-[13px] font-medium truncate">{v.title}</span>
+                      <span style={{color: theme.muted}} className="text-[11px] tabular-nums shrink-0">
+                        {formatDuration(v.durationSec)}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Settings & Permissions Modal */}
+      {settingsModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="w-full max-w-[420px] rounded-2xl border p-5 flex flex-col gap-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[16px] font-semibold">Settings</h3>
+              <button
+                type="button"
+                onClick={() => setSettingsModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p style={{color: theme.muted}} className="text-[12px] leading-relaxed">
+              Manage permissions, background playback defaults, and hardware/software decoding. On Android APK, Settings also lets you manage overlay &amp; YouTube account preferences.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsModalOpen(false);
+                setPermissionsDone(false);
+              }}
+              style={{backgroundColor: theme.accent, color: theme.accentText}}
+              className="min-h-[44px] rounded-xl text-[13px] font-semibold cursor-pointer"
+            >
+              Review &amp; Manage All Permissions
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                window.localStorage.removeItem(SIGNED_PHONE_KEY);
+                setSettingsModalOpen(false);
+                setSignedPhone(null);
+              }}
+              style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+              className="min-h-[44px] rounded-xl border text-[13px] font-medium cursor-pointer"
+            >
+              Switch Mobile Number
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Help & Feedback Modal */}
+      {helpModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="w-full max-w-[400px] rounded-2xl border p-5 flex flex-col gap-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[16px] font-semibold">Help &amp; Feedback</h3>
+              <button
+                type="button"
+                onClick={() => setHelpModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p style={{color: theme.muted}} className="text-[13px]">
+              Need assistance or want to request a feature? Join our official Telegram or Facebook community directly below.
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <a
+                href={remoteSettings.telegramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[42px] rounded-xl bg-[#38BDF8]/15 text-[#38BDF8] text-[13px] font-semibold flex items-center justify-center gap-1.5"
+              >
+                <TelegramIcon className="w-4 h-4" /> Telegram
+              </a>
+              <a
+                href={remoteSettings.facebookUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[42px] rounded-xl bg-[#3B82F6]/15 text-[#3B82F6] text-[13px] font-semibold flex items-center justify-center gap-1.5"
+              >
+                <FacebookIcon className="w-4 h-4" /> Facebook
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Secret Vault Media Preview Modal */}
+      {vaultPreviewItem && (
+        <div className="fixed inset-0 z-50 bg-black/90 flex flex-col">
+          <div className="p-4 flex items-center justify-between text-white">
+            <span className="text-[14px] font-medium truncate">{vaultPreviewItem.name}</span>
+            <button
+              type="button"
+              onClick={() => setVaultPreviewItem(null)}
+              className="p-2 rounded-full bg-white/10 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex-1 flex items-center justify-center p-4">
+            {vaultPreviewItem.kind === 'photo' ? (
+              <img
+                src={vaultUrls[vaultPreviewItem.id]}
+                alt={vaultPreviewItem.name}
+                className="max-w-full max-h-[80dvh] object-contain rounded-xl"
+              />
+            ) : (
+              <video
+                src={vaultUrls[vaultPreviewItem.id]}
+                controls
+                autoPlay
+                className="max-w-full max-h-[80dvh] rounded-xl"
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Secret Admin Panel Modal (PIN 152643 — Hidden from Normal Users) */}
+      {adminPanelOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 sm:p-5">
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="w-full max-w-[680px] max-h-[90dvh] rounded-2xl border flex flex-col overflow-hidden"
+          >
+            <div className="p-4 border-b border-white/10 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[17px] font-bold flex items-center gap-2">
+                  <Shield style={{color: theme.accent}} className="w-4 h-4" />
+                  Secret Admin Panel
+                </h2>
+                <p style={{color: theme.muted}} className="text-[12px]">
+                  Signed-up Mobile Numbers ({adminSignups.length})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminPanelOpen(false)}
+                className="p-2 rounded-lg hover:bg-white/10 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {loading && !result ? (
-              <div className="py-6 flex flex-col items-start gap-3">
-                <p className="text-[13px] text-[#666662] break-all line-clamp-2 w-full bg-[#F7F7F5] border border-[#EFEFEB] rounded-xl px-3 py-2">
-                  {url}
-                </p>
-                <div className="flex items-center gap-2.5 text-[14px] text-[#3F3F3B]">
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>Fetching available qualities...</span>
+            <div className="p-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+              {adminUser && adminUser.email?.toLowerCase() === ADMIN_EMAIL ? (
+                <div className="flex items-center gap-2 text-[12px]">
+                  <Check style={{color: theme.accent}} className="w-4 h-4" />
+                  <span>Cloud Sync Active ({adminUser.email})</span>
+                  <button
+                    type="button"
+                    onClick={() => void signOutAdmin()}
+                    className="ml-2 underline opacity-75 cursor-pointer"
+                  >
+                    Sign out
+                  </button>
                 </div>
-              </div>
-            ) : sheetError && !result ? (
-              <div className="py-3 flex flex-col gap-4">
-                <p role="alert" className="text-[14px] text-[#B42318]">
-                  {sheetError}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSheetOpen(false);
-                    setSheetError(null);
-                  }}
-                  className="w-full min-h-[44px] rounded-xl bg-[#F3F3F0] text-[14px] font-medium text-[#111111] hover:bg-[#E9E9E4] transition-colors cursor-pointer"
-                >
-                  {openedFromShare ? 'Back to home' : 'Close'}
-                </button>
-              </div>
-            ) : result && selectedOption ? (
-              <>
-            {/* Compact Media Preview Row */}
-            <div className="flex items-center gap-3 p-2.5 rounded-2xl bg-[#F7F7F5] border border-[#EFEFEB]">
-              <div className="w-16 h-12 rounded-xl bg-[#EAEAE5] overflow-hidden shrink-0 flex items-center justify-center">
-                {result.thumbnail && !thumbFailed ? (
-                  <img
-                    src={result.thumbnail}
-                    alt={result.title}
-                    referrerPolicy="no-referrer"
-                    onError={() => setThumbFailed(true)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <Film className="w-4 h-4 text-[#8C8C88]" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-[14px] font-medium text-[#111111] leading-snug line-clamp-1 break-words">
-                  {result.title}
-                </p>
-                <p className="mt-0.5 text-[12px] text-[#666662] truncate">{result.sourceHost}</p>
-              </div>
-            </div>
-
-            {/* Segmented Mode Control */}
-            {remoteSettings.enableAudioTab && (
-              <div className="mt-4 grid grid-cols-2 gap-1 p-1 bg-[#F2F2EE] rounded-xl">
-                <button
-                  type="button"
-                  onClick={() => setDownloadMode('video')}
-                  className={`min-h-[38px] rounded-lg text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                    downloadMode === 'video'
-                      ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                      : 'text-[#5C5C58] hover:text-[#111111]'
-                  }`}
-                >
-                  <Film className="w-4 h-4" />
-                  <span>Video</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDownloadMode('audio')}
-                  className={`min-h-[38px] rounded-lg text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                    downloadMode === 'audio'
-                      ? 'bg-white text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                      : 'text-[#5C5C58] hover:text-[#111111]'
-                  }`}
-                >
-                  <Music className="w-4 h-4" />
-                  <span>Audio</span>
-                </button>
-              </div>
-            )}
-
-            {downloadMode === 'video' ? (
-              <div className="mt-3 max-h-[42vh] overflow-y-auto flex flex-col gap-3.5">
-                <div>
-                  <p className="text-[12px] font-medium text-[#666662] mb-2">High Resolution</p>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {[
-                      {label: '4K · 2160p', height: 2160},
-                      {label: '2K · 1440p', height: 1440},
-                      {label: '1080p HD', height: 1080},
-                    ].map((res) => {
-                      const active = customHeight === res.height;
-                      return (
-                        <button
-                          key={res.height}
-                          type="button"
-                          onClick={() => {
-                            setSelectedIndex(0);
-                            setCustomHeight(res.height);
-                          }}
-                          className={`min-h-[42px] px-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer tabular-nums ${
-                            active
-                              ? 'bg-[#111111] text-white'
-                              : 'bg-[#F4F4F1] text-[#3A3A37] hover:bg-[#E9E9E4]'
-                          }`}
-                        >
-                          {res.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div>
-                  <p className="text-[12px] font-medium text-[#666662] mb-2">Low Resolution</p>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {[
-                      {label: '720p HD', height: 720},
-                      {label: '480p SD', height: 480},
-                      {label: '360p Fast', height: 360},
-                      {label: '240p Small', height: 240},
-                    ].map((res) => {
-                      const active = customHeight === res.height;
-                      return (
-                        <button
-                          key={res.height}
-                          type="button"
-                          onClick={() => {
-                            setSelectedIndex(0);
-                            setCustomHeight(res.height);
-                          }}
-                          className={`min-h-[42px] px-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer tabular-nums ${
-                            active
-                              ? 'bg-[#111111] text-white'
-                              : 'bg-[#F4F4F1] text-[#3A3A37] hover:bg-[#E9E9E4]'
-                          }`}
-                        >
-                          {res.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="mt-3 rounded-2xl border border-[#EFEFEB] overflow-hidden">
-                <div className="w-full min-h-[54px] px-4 flex items-center justify-between gap-3 bg-[#F7F7F5]">
-                  <div className="text-left min-w-0">
-                    <p className="text-[14px] font-medium text-[#111111]">Audio · MP3</p>
-                    <p className="text-[12px] text-[#666662]">192 kbps · Compatible on all phones</p>
-                  </div>
-                  <span className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 bg-[#111111] text-white">
-                    <Check className="w-3 h-3 stroke-[2.5]" />
-                  </span>
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              disabled={downloading}
-              onClick={() => void handleSaveMedia()}
-              className="mt-5 w-full min-h-[48px] px-5 rounded-xl bg-[#111111] text-white text-[15px] font-medium flex items-center justify-center gap-2 hover:bg-[#262626] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
-            >
-              {downloading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Downloading...</span>
-                </>
               ) : (
-                <>
-                  <ArrowDown className="w-4 h-4" />
-                  <span>Save to phone</span>
-                </>
+                <button
+                  type="button"
+                  onClick={() => void signInAdminWithGoogle()}
+                  style={{backgroundColor: theme.accent, color: theme.accentText}}
+                  className="min-h-[38px] px-3.5 rounded-lg text-[12px] font-semibold cursor-pointer"
+                >
+                  Connect Cloud DB ({ADMIN_EMAIL})
+                </button>
               )}
-            </button>
-              </>
-            ) : null}
-          </section>
-        </div>
-      )}
 
-      {/* Phone-Model Quiet Saved Sheet */}
-      {showSavedSheet && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div
-            onClick={() => setShowSavedSheet(false)}
-            className="absolute inset-0 bg-black/35"
-          />
-          <div
-            role="dialog"
-            aria-modal="true"
-            className="relative w-full sm:max-w-[360px] bg-white rounded-t-[28px] sm:rounded-[24px] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] border border-[#ECECE8]"
-          >
-            <div className="w-9 h-1 bg-[#DEDED9] rounded-full mx-auto mb-4 sm:hidden" />
-
-            <div className="flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-2xl bg-[#111111] text-white flex items-center justify-center shrink-0">
-                <Check className="w-5 h-5 stroke-[2.5]" />
-              </div>
-              <div>
-                <h2 className="text-[17px] font-semibold text-[#111111]">Saved to device</h2>
-                <p className="text-[13px] text-[#666662]">Your file download has started silently.</p>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={adminFilter}
+                  onChange={(e) => setAdminFilter(e.target.value)}
+                  placeholder="Filter number or country..."
+                  className="min-h-[36px] px-3 rounded-lg bg-black/30 border border-white/15 text-[12px] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void loadAdminData()}
+                  style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                  className="min-h-[36px] px-3 rounded-lg border text-[12px] cursor-pointer"
+                >
+                  Refresh
+                </button>
               </div>
             </div>
 
-            <div className="mt-5 flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setShowSavedSheet(false)}
-                className="flex-1 min-h-[44px] rounded-xl bg-[#F3F3F0] text-[14px] font-medium text-[#111111] hover:bg-[#E9E9E4] transition-colors cursor-pointer"
-              >
-                Done
-              </button>
-              {canShareToGallery && (
-                <button
-                  type="button"
-                  onClick={() => void handleShareToGallery()}
-                  className="flex-1 min-h-[44px] rounded-xl bg-[#111111] text-white text-[14px] font-medium hover:bg-[#262626] transition-colors cursor-pointer"
-                >
-                  Save to Gallery
-                </button>
+            {adminError && (
+              <p className="px-4 py-2 text-[12px] text-[#F59E0B] bg-[#F59E0B]/10">{adminError}</p>
+            )}
+
+            <div className="flex-1 overflow-y-auto divide-y divide-white/5 p-2">
+              {adminLoading ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-[13px] opacity-70">
+                  <Loader2 className="w-4 h-4 animate-spin" /> Loading sign-ups...
+                </div>
+              ) : filteredAdminSignups.length === 0 ? (
+                <p style={{color: theme.muted}} className="py-10 text-center text-[13px]">
+                  No mobile numbers recorded yet.
+                </p>
+              ) : (
+                filteredAdminSignups.map((rec) => (
+                  <div key={rec.id} className="px-3 py-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[14px] font-semibold tabular-nums">{rec.fullPhone}</p>
+                      <p style={{color: theme.muted}} className="text-[11px] truncate">
+                        {rec.countryName} ({rec.countryCode}) · {rec.platform.toUpperCase()} ·{' '}
+                        {new Date(rec.createdAtMs).toLocaleString()}
+                      </p>
+                    </div>
+                    {adminUser && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteAdminPhoneSignup(rec.id);
+                          void loadAdminData();
+                        }}
+                        aria-label="Delete record"
+                        className="p-2 opacity-70 hover:text-[#F43F5E] cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                ))
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Secret Admin PIN Modal (unlocked via 5 taps) */}
+      {adminPinPromptOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="w-full max-w-[340px] rounded-2xl border p-5"
+          >
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-[16px] font-semibold flex items-center gap-1.5">
+                <Eye className="w-4 h-4" /> Enter Admin Password
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminPinPromptOpen(false);
+                  setAdminPinInput('');
+                  setAdminPinError(null);
+                }}
+                className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              type="password"
+              inputMode="numeric"
+              value={adminPinInput}
+              onChange={(e) => {
+                setAdminPinInput(e.target.value);
+                setAdminPinError(null);
+              }}
+              placeholder="Password"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-black/30 border border-white/15 text-[15px] focus:outline-none"
+            />
+            {adminPinError && <p className="mt-2 text-[12px] text-[#F43F5E]">{adminPinError}</p>}
+            <button
+              type="button"
+              onClick={() => {
+                const entered = adminPinInput.trim();
+                if (entered === ADMIN_SECRET_PIN || isAdminPhoneNumber(entered)) {
+                  setAdminPinPromptOpen(false);
+                  setAdminPinInput('');
+                  setAdminPanelOpen(true);
+                } else {
+                  setAdminPinError('Wrong password.');
+                }
+              }}
+              style={{backgroundColor: theme.accent, color: theme.accentText}}
+              className="mt-3 w-full min-h-[44px] rounded-xl text-[14px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Unlock className="w-4 h-4" /> Open
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle Floating Toast */}
+      {statusToast && (
+        <div className="fixed bottom-[124px] left-1/2 -translate-x-1/2 z-50 bg-[#1E2025] text-white border border-white/15 px-4 py-2 rounded-xl text-[12px] shadow-lg max-w-[90vw] text-center">
+          {statusToast}
         </div>
       )}
     </div>

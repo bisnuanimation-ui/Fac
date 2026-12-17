@@ -114,7 +114,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
                 autoHideDismissedForCurrentVideo = false
                 evaluateActiveApp()
                 handler.removeCallbacks(delayedRetryRunnable)
-                handler.postDelayed(delayedRetryRunnable, 450L)
+                handler.postDelayed(delayedRetryRunnable, 120L)
             }
 
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
@@ -125,7 +125,8 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 if (isCapturingLink) return
                 val now = System.currentTimeMillis()
-                if (now - lastEvaluateAtMs >= EVAL_THROTTLE_MS) {
+                val throttle = if (isFacebookPackage(pkg)) FB_EVAL_THROTTLE_MS else EVAL_THROTTLE_MS
+                if (now - lastEvaluateAtMs >= throttle) {
                     evaluateActiveApp()
                 }
             }
@@ -140,15 +141,17 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         // Ignore horizontal carousels / action-bar chip scrolls
         if (deltaX != 0 && kotlin.math.abs(deltaX) > kotlin.math.abs(deltaY)) return
 
-        // Facebook Reels: swiping to a new Reel resets the 20s timer so the button appears again
+        // Facebook: immediately re-evaluate on scroll so the button snaps fast to the active playing video or hides on static posts
         if (isFacebookPackage(pkg)) {
             if (kotlin.math.abs(deltaY) > FB_REEL_SWIPE_THRESHOLD_PX) {
                 isScrolledDown = false
                 autoHideDismissedForCurrentVideo = false
-                isButtonVisible = false
                 handler.removeCallbacks(autoHideRunnable)
+                evaluateActiveApp()
                 handler.removeCallbacks(delayedRetryRunnable)
-                handler.postDelayed(delayedRetryRunnable, 350L)
+                handler.postDelayed(delayedRetryRunnable, 90L)
+            } else {
+                evaluateActiveApp()
             }
             return
         }
@@ -190,39 +193,62 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             hideImmediately()
             return
         }
-        if (isScrolledDown || autoHideDismissedForCurrentVideo) return
+        val isFb = isFacebookPackage(pkg)
+        if (!isFb && (isScrolledDown || autoHideDismissedForCurrentVideo)) return
 
-        // Once the button is already visible, KEEP IT ROCK-SOLID for the full 20 seconds!
-        // Never hide early on a missed accessibility frame (that caused blinking).
         lastEvaluateAtMs = System.currentTimeMillis()
-        val root = findAppRoot(pkg) ?: return
+        val root = findAppRoot(pkg)
+        if (root == null) {
+            if (isFb) hideImmediately()
+            return
+        }
 
         val density = resources.displayMetrics.density
         val btnSizePx = (32 * density).toInt()
         val gapPx = (4 * density).toInt()
         val screenW = resources.displayMetrics.widthPixels
 
-        val anchor = if (isFacebookPackage(pkg)) {
+        val anchor = if (isFb) {
             findFacebookAnchor(root, btnSizePx, gapPx, screenW)
         } else {
             findActionBarAnchor(root, btnSizePx, gapPx, screenW)
-        } ?: return
+        }
+
+        if (anchor == null) {
+            // For Facebook: if no video is playing on screen, hide button immediately!
+            if (isFb) {
+                autoHideDismissedForCurrentVideo = false
+                hideImmediately()
+            }
+            return
+        }
+
+        if (isFb && autoHideDismissedForCurrentVideo) {
+            // If scrolled to a noticeably different vertical video position, wake it back up right away
+            val prevY = lockedAnchorY
+            if (prevY != null && kotlin.math.abs(prevY - anchor.second) > FB_NEW_VIDEO_SHIFT_PX) {
+                autoHideDismissedForCurrentVideo = false
+            } else {
+                return
+            }
+        }
+
         val (newX, newY) = anchor
+        val deadzone = if (isFb) FB_ANCHOR_DEADZONE_PX else ANCHOR_DEADZONE_PX
 
         if (!isButtonVisible) {
             lockedAnchorX = newX
             lockedAnchorY = newY
             isButtonVisible = true
             overlayManager?.show(pkg, newX, newY)
-            // Stay solidly visible for 20 full seconds, then hide automatically
+            // Stay solidly visible for 20 full seconds per video, then hide automatically
             handler.removeCallbacks(autoHideRunnable)
             handler.postDelayed(autoHideRunnable, AUTO_HIDE_MS)
         } else {
-            // Only adjust position if the row moved significantly (e.g. Subscribe pill loaded in)
             val prevX = lockedAnchorX ?: newX
             val prevY = lockedAnchorY ?: newY
-            if (kotlin.math.abs(prevX - newX) > ANCHOR_DEADZONE_PX ||
-                kotlin.math.abs(prevY - newY) > ANCHOR_DEADZONE_PX
+            if (kotlin.math.abs(prevX - newX) > deadzone ||
+                kotlin.math.abs(prevY - newY) > deadzone
             ) {
                 lockedAnchorX = newX
                 lockedAnchorY = newY
@@ -275,7 +301,7 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         }
 
         // Wait briefly for the menu/share sheet to open, tap "Copy link", then launch sheet
-        handler.postDelayed({ attemptCopyLinkFromShareSheet(pkg = pkg, attemptsLeft = 5) }, 380L)
+        handler.postDelayed({ attemptCopyLinkFromShareSheet(pkg = pkg, attemptsLeft = 6) }, 180L)
     }
 
     private fun attemptCopyLinkFromShareSheet(pkg: String, attemptsLeft: Int) {
@@ -287,12 +313,12 @@ class SmartVideoAccessibilityService : AccessibilityService() {
                 // Launch ShareOverlayActivity in the foreground so Android 13 allows
                 // reading the newly copied URL from the clipboard with zero restriction!
                 openResolutionSheet(videoUrl = null, readFromClipboard = true)
-            }, 300L)
+            }, 140L)
             return
         }
 
         if (attemptsLeft > 1) {
-            handler.postDelayed({ attemptCopyLinkFromShareSheet(pkg = pkg, attemptsLeft = attemptsLeft - 1) }, 260L)
+            handler.postDelayed({ attemptCopyLinkFromShareSheet(pkg = pkg, attemptsLeft = attemptsLeft - 1) }, 140L)
         } else {
             isCapturingLink = false
             Toast.makeText(
@@ -522,10 +548,11 @@ class SmartVideoAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Facebook Reels anchor:
-     *  1. Preferred: bottom-right three-dot (...) / More options button (places button to its left).
-     *  2. Fallback: bottom-right Mute/Unmute/Sound button.
-     *  3. Fallback: right-side Share button.
+     * Strict Facebook active-video detector & anchor:
+     *  ONLY shows the floating button when active video/Reels playback UI is actually present
+     *  on screen (mute/unmute sound toggle, video scrubber/SeekBar, pause/play video,
+     *  fullscreen toggle, or Reels/Groot video player container).
+     *  Never matches static text/photo posts before a video plays!
      */
     private fun findFacebookAnchor(
         root: AccessibilityNodeInfo,
@@ -538,19 +565,92 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         var visited = 0
         val screenH = resources.displayMetrics.heightPixels
 
-        var moreRect: Rect? = null
-        var soundRect: Rect? = null
-        var shareRect: Rect? = null
+        val audioActive = try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.isMusicActive == true
+        } catch (_: Exception) {
+            false
+        }
 
-        while (queue.isNotEmpty() && visited < MAX_NODES_VISITED) {
+        var hasVideoEvidence = false
+        var soundRect: Rect? = null
+        var moreReelsRect: Rect? = null
+        var fullscreenRect: Rect? = null
+        var videoPlayerRect: Rect? = null
+
+        while (queue.isNotEmpty() && visited < FB_MAX_NODES_VISITED) {
             val (node, depth) = queue.removeFirst()
             visited++
 
             val desc = node.contentDescription?.toString()?.lowercase()?.trim().orEmpty()
             val text = node.text?.toString()?.lowercase()?.trim().orEmpty()
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val cls = node.className?.toString()?.lowercase().orEmpty()
 
-            if (moreRect == null) {
+            // 1. Check strict video-player evidence (photo/text posts do not have these)
+            val isSoundNode =
+                desc.contains("mute") ||
+                    desc.contains("unmute") ||
+                    desc.contains("turn off sound") ||
+                    desc.contains("turn on sound") ||
+                    desc.contains("sound") ||
+                    desc.contains("volume") ||
+                    viewId.contains("mute") ||
+                    viewId.contains("audio_toggle")
+
+            val isSeekOrPlayer =
+                cls.contains("seekbar") ||
+                    viewId.contains("seekbar") ||
+                    viewId.contains("scrubber") ||
+                    viewId.contains("video_progress") ||
+                    viewId.contains("video_player") ||
+                    viewId.contains("reels") ||
+                    viewId.contains("groot") ||
+                    viewId.contains("video_controls") ||
+                    viewId.contains("playback")
+
+            val isVideoControlText =
+                desc.contains("pause video") ||
+                    desc.contains("play video") ||
+                    desc == "pause" ||
+                    desc.contains("double tap to pause") ||
+                    desc.contains("tap to pause") ||
+                    desc.contains("full screen") ||
+                    desc.contains("fullscreen") ||
+                    desc.contains("video settings") ||
+                    desc.contains("watch in full screen") ||
+                    desc.contains("reel")
+
+            if (isSoundNode || isSeekOrPlayer || isVideoControlText) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 16 && r.height() > 16 && r.bottom > 100 && r.top < screenH - 30) {
+                    hasVideoEvidence = true
+                    if (isSeekOrPlayer && r.width() > screenW / 2 && r.height() > 180) {
+                        videoPlayerRect = r
+                    }
+                    if (desc.contains("full screen") || desc.contains("fullscreen") || viewId.contains("fullscreen")) {
+                        if (r.centerX() > screenW * 0.55f && r.width() in 20..220 && r.height() in 20..220) {
+                            fullscreenRect = r
+                        }
+                    }
+                }
+            }
+
+            // 2. Capture bottom-right sound button (preferred anchor on feed/watch & reels)
+            if (isSoundNode && soundRect == null) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val validSize = rect.width() in 18..220 && rect.height() in 18..220
+                val validPos = rect.centerX() > (screenW * 0.55f) && rect.top in (screenH * 0.14f).toInt()..(screenH - 30)
+                if (validSize && validPos) {
+                    soundRect = rect
+                    hasVideoEvidence = true
+                }
+            }
+
+            // 3. Capture Reels bottom-right three-dot (...) menu button
+            if (moreReelsRect == null) {
                 val isMore =
                     desc.contains("more options") ||
                         desc.contains("more actions") ||
@@ -564,49 +664,14 @@ class SmartVideoAccessibilityService : AccessibilityService() {
                     val rect = Rect()
                     node.getBoundsInScreen(rect)
                     val validSize = rect.width() in 20..220 && rect.height() in 20..220
-                    val validPos = rect.centerX() > (screenW * 0.65f) && rect.top in (screenH * 0.45f).toInt()..(screenH - 40)
+                    val validPos = rect.centerX() > (screenW * 0.65f) && rect.top in (screenH * 0.52f).toInt()..(screenH - 40)
                     if (validSize && validPos) {
-                        moreRect = rect
+                        moreReelsRect = rect
                     }
                 }
             }
 
-            if (soundRect == null) {
-                val isSound =
-                    desc.contains("mute") ||
-                        desc.contains("unmute") ||
-                        desc.contains("sound") ||
-                        desc.contains("volume") ||
-                        viewId.contains("mute") ||
-                        viewId.contains("audio_toggle")
-                if (isSound) {
-                    val rect = Rect()
-                    node.getBoundsInScreen(rect)
-                    val validSize = rect.width() in 20..220 && rect.height() in 20..220
-                    val validPos = rect.centerX() > (screenW * 0.65f) && rect.top in (screenH * 0.50f).toInt()..(screenH - 40)
-                    if (validSize && validPos) {
-                        soundRect = rect
-                    }
-                }
-            }
-
-            if (shareRect == null) {
-                val isShare =
-                    desc == "share" ||
-                        desc.startsWith("share ") ||
-                        viewId.contains("share_button")
-                if (isShare) {
-                    val rect = Rect()
-                    node.getBoundsInScreen(rect)
-                    val validSize = rect.width() in 20..260 && rect.height() in 20..260
-                    val validPos = rect.centerX() > (screenW * 0.65f) && rect.top in (screenH * 0.35f).toInt()..(screenH - 80)
-                    if (validSize && validPos) {
-                        shareRect = rect
-                    }
-                }
-            }
-
-            if (moreRect != null && soundRect != null) break
+            if (hasVideoEvidence && soundRect != null && moreReelsRect != null) break
 
             if (depth >= MAX_SEARCH_DEPTH) continue
             val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
@@ -616,9 +681,22 @@ class SmartVideoAccessibilityService : AccessibilityService() {
             }
         }
 
-        val target = moreRect ?: soundRect ?: shareRect ?: return null
-        val x = (target.left - btnSizePx - gapPx).coerceIn(8, (screenW - btnSizePx - 8).coerceAtLeast(8))
-        val y = (target.centerY() - (btnSizePx / 2)).coerceIn(80, (screenH - btnSizePx - 60).coerceAtLeast(80))
+        // Strict guard: NEVER appear before an actual Facebook video is active/playing!
+        val videoPlayingNow = hasVideoEvidence || (audioActive && (videoPlayerRect != null || moreReelsRect != null))
+        if (!videoPlayingNow) return null
+
+        val target = moreReelsRect ?: soundRect ?: fullscreenRect
+        if (target != null) {
+            val x = (target.left - btnSizePx - gapPx).coerceIn(8, (screenW - btnSizePx - 8).coerceAtLeast(8))
+            val y = (target.centerY() - (btnSizePx / 2)).coerceIn(80, (screenH - btnSizePx - 60).coerceAtLeast(80))
+            return x to y
+        }
+
+        val player = videoPlayerRect ?: return null
+        val x = (player.right - btnSizePx - (14 * resources.displayMetrics.density).toInt())
+            .coerceIn(8, (screenW - btnSizePx - 8).coerceAtLeast(8))
+        val y = (player.bottom - btnSizePx - (14 * resources.displayMetrics.density).toInt())
+            .coerceIn(80, (screenH - btnSizePx - 60).coerceAtLeast(80))
         return x to y
     }
 
@@ -702,14 +780,18 @@ class SmartVideoAccessibilityService : AccessibilityService() {
         private const val YOUTUBE_PKG = ConnectedAppsPrefs.YOUTUBE_PACKAGE
         private const val FACEBOOK_PKG = ConnectedAppsPrefs.FACEBOOK_PACKAGE
         private const val FACEBOOK_LITE_PKG = ConnectedAppsPrefs.FACEBOOK_LITE_PACKAGE
-        private const val EVAL_THROTTLE_MS = 700L
+        private const val EVAL_THROTTLE_MS = 350L
+        private const val FB_EVAL_THROTTLE_MS = 100L
         private const val AUTO_HIDE_MS = 20_000L
         private const val ANCHOR_DEADZONE_PX = 40
+        private const val FB_ANCHOR_DEADZONE_PX = 10
+        private const val FB_NEW_VIDEO_SHIFT_PX = 140
         private const val SCROLL_HIDE_THRESHOLD_PX = 240
         private const val SCROLL_SHOW_THRESHOLD_PX = 60
-        private const val FB_REEL_SWIPE_THRESHOLD_PX = 180
+        private const val FB_REEL_SWIPE_THRESHOLD_PX = 60
         private const val MAX_SEARCH_DEPTH = 26
         private const val MAX_CHILDREN_PER_NODE = 40
         private const val MAX_NODES_VISITED = 2000
+        private const val FB_MAX_NODES_VISITED = 1400
     }
 }

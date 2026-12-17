@@ -7,8 +7,8 @@
 @layer base {
   html,
   body {
-    background-color: #F7F7F5;
-    color: #111111;
+    background-color: #0D0D0F;
+    color: #FFFFFF;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -16,7 +16,16 @@
   }
 
   ::selection {
-    background-color: #111111;
-    color: #FAFAFA;
+    background-color: #00D65B;
+    color: #000000;
   }
 }
+
+@keyframes eq-bar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+.eq-bar-1 { animation: eq-bar 0.7s ease-in-out infinite; transform-origin: bottom; }
+.eq-bar-2 { animation: eq-bar 0.55s ease-in-out 0.15s infinite; transform-origin: bottom; }
+.eq-bar-3 { animation: eq-bar 0.8s ease-in-out 0.3s infinite; transform-origin: bottom; }

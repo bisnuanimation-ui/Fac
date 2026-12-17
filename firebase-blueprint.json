@@ -1,0 +1,103 @@
+{
+  "entities": {
+    "PhoneSignup": {
+      "title": "PhoneSignup",
+      "description": "Mobile number submitted by an app user during initial sign-up (no OTP).",
+      "type": "object",
+      "properties": {
+        "fullPhone": {
+          "type": "string",
+          "description": "Full E.164 phone number combining dialCode and nationalNumber.",
+          "minLength": 6,
+          "maxLength": 24,
+          "pattern": "^\\+[0-9]{5,20}$"
+        },
+        "countryCode": {
+          "type": "string",
+          "description": "ISO 3166-1 alpha-2 country code.",
+          "minLength": 2,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{2,3}$"
+        },
+        "countryName": {
+          "type": "string",
+          "description": "Display name of the selected country.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "dialCode": {
+          "type": "string",
+          "description": "Country dialing prefix beginning with +.",
+          "minLength": 2,
+          "maxLength": 8,
+          "pattern": "^\\+[0-9\\-]{1,7}$"
+        },
+        "nationalNumber": {
+          "type": "string",
+          "description": "Digits of the user's phone number.",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[0-9]{4,16}$"
+        },
+        "platform": {
+          "type": "string",
+          "description": "Client platform that recorded the sign-up.",
+          "enum": ["web", "android"],
+          "maxLength": 16
+        },
+        "deviceLabel": {
+          "type": "string",
+          "description": "Compact device/browser label.",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of sign-up creation."
+        }
+      },
+      "required": [
+        "fullPhone",
+        "countryCode",
+        "countryName",
+        "dialCode",
+        "nationalNumber",
+        "platform",
+        "deviceLabel",
+        "createdAt"
+      ]
+    },
+    "AdminProfile": {
+      "title": "AdminProfile",
+      "description": "Verified administrator access marker document.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/phoneSignups/{signupId}": {
+      "schema": { "$ref": "#/entities/PhoneSignup" },
+      "description": "Stores user mobile numbers submitted at first-launch sign-up. Create-only for users; read/list/delete strictly limited to verified admins."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminProfile" },
+      "description": "Verified admin RBAC lookup documents."
+    }
+  }
+}

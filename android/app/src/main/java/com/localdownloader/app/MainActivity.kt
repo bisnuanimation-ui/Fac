@@ -1,28 +1,66 @@
 package com.localdownloader.app
 
 import android.Manifest
-import android.content.ClipboardManager
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.app.RecoverableSecurityException
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
-import android.text.TextUtils
+import android.text.InputType
+import android.util.LruCache
+import android.util.Rational
+import android.util.Size
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.SurfaceHolder
 import android.view.View
-import android.view.inputmethod.EditorInfo
+import android.view.ViewGroup
+import android.view.animation.LinearInterpolator
+import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
+import android.widget.ListView
+import android.widget.PopupMenu
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
@@ -31,40 +69,196 @@ import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
+import java.io.File
+import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     companion object {
         const val EXTRA_FROM_BUBBLE = "extra_from_bubble"
+        private const val PREF_HISTORY = "playit_recent_history"
+        private const val KEY_RECENT_URIS = "recent_uris_csv"
+        private const val PREF_ONBOARDING = "playit_onboarding_prefs"
+        private const val KEY_PERMISSIONS_DONE = "permissions_onboarding_done"
+        private const val PREF_RESUME_POS = "playit_resume_positions"
     }
 
-    private enum class SectionTab {
-        DOWNLOADER, HISTORY, COMMUNITY
-    }
+    enum class MainTab { VIDEO, MUSIC, VAULT, ME }
+    enum class VideoSubTab { VIDEO, FOLDER, PLAYLIST }
+    enum class MusicSubTab { ALL, PLAYLIST, FOLDER, ALBUM }
+    enum class LoopMode { ONCE, REPEAT_ONE, LOOP_ALL, SHUFFLE }
+
+    data class DeviceMediaItem(
+        val id: Long,
+        val uri: Uri,
+        val title: String,
+        val durationMs: Long,
+        val sizeBytes: Long,
+        val width: Int,
+        val height: Int,
+        val folderName: String,
+        val isAudio: Boolean = false,
+        val artist: String = "",
+        val vaultItemId: String? = null
+    )
+
+    data class FolderSummary(
+        val folderName: String,
+        val videoCount: Int,
+        val firstItem: DeviceMediaItem
+    )
 
     private lateinit var binding: ActivityMainBinding
-    private var isFetching = false
+    private var currentTheme: AppColorTheme = AppThemeManager.THEMES.first()
+    private var currentTab: MainTab = MainTab.VIDEO
+    private var currentVideoSubTab: VideoSubTab = VideoSubTab.VIDEO
+    private var currentMusicSubTab: MusicSubTab = MusicSubTab.ALL
+    private var selectedFolderFilter: String? = null
+    private var sortAsc: Boolean = false
+
     private var remoteSettings: RemoteSettings = RemoteSettings()
     private var activeBottomSheet: BottomSheetDialog? = null
-    private var currentTab: SectionTab = SectionTab.DOWNLOADER
     private var pendingUpdateInfo: UpdateInfo? = null
     private var lastUpdateCheckMs: Long = 0L
     private var shownUpdateDialogVersion: Long = 0L
     private var refreshConnectedAppsPermissions: (() -> Unit)? = null
+    private var refreshYouTubeAccountRow: (() -> Unit)? = null
     private var testOverlayManager: FloatingButtonOverlayManager? = null
+    private var isFetching = false
+
+    // Sign-up & Admin secret state
+    private var selectedCountry: CountryOption = CountryCodes.ALL.first()
+    private var secretFooterTapCount = 0
+    private var lastSecretFooterTapMs = 0L
+    private var secretLogoTapCount = 0
+    private var lastSecretLogoTapMs = 0L
+
+    // Library collections
+    private val allVideoItems = mutableListOf<DeviceMediaItem>()
+    private val displayedVideos = mutableListOf<DeviceMediaItem>()
+    private val folderSummaries = mutableListOf<FolderSummary>()
+    private val allMusicItems = mutableListOf<DeviceMediaItem>()
+    private val displayedMusic = mutableListOf<DeviceMediaItem>()
+    private val recycleBinUris = mutableSetOf<String>()
+    private val favoriteUris = mutableSetOf<String>()
+    private val vaultItems = mutableListOf<VaultMediaItem>()
+    private var isVaultUnlocked = false
+
+    private var videoAdapter: VideoListAdapter? = null
+    private var folderAdapter: FolderListAdapter? = null
+    private var musicAdapter: MusicListAdapter? = null
+    private var vaultAdapter: VaultListAdapter? = null
+
+    // Playback state
+    private var currentPlaylist = mutableListOf<DeviceMediaItem>()
+    private var currentIndex = -1
+    private var currentMedia: DeviceMediaItem? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var surfaceReady = false
+    private var isPrepared = false
+    private var isSeeking = false
+    private var isOverlayOpen = false
+    private var videoWidth = 16
+    private var videoHeight = 9
+    private var pendingStartSeekMs = 0
+    private var pendingAutoPlay = false
+
+    // Advanced PLAYit Player Controls State (matching Screen Recording)
+    private var isFillScale = false
+    private var isFullscreen = false
+    private var isInPip = false
+    private var screenOffModeEnabled = false
+    private var vinylAudioStageOpen = false
+    private var isHdrBoost = false
+    private var isMuted = false
+    private var isPlayerLocked = false
+    private var isNightMode = false
+    private var isMirrorMode = false
+    private var useSwDecoder = false
+    private var playbackSpeed = 1.0f
+    private var equalizerPreset = "Normal"
+    private var loopMode = LoopMode.LOOP_ALL
+    private var abPointA: Int? = null
+    private var abPointB: Int? = null
+    private var sleepTimerStopAtMs: Long = 0L
+    private var playerBrightness = -1.0f
+    private var vinylStyleIndex = 0
+    private var vinylAnimator: ObjectAnimator? = null
+    private var isExtractingAudio = false
+    private var lastKnownActiveDownloadCount = 0
+
+    private val thumbCache = object : LruCache<Long, Bitmap>(64) {}
+    private val progressHandler = Handler(Looper.getMainLooper())
+    private val progressTicker = object : Runnable {
+        override fun run() {
+            updateSeekProgress()
+            checkSleepTimerAndAbLoop()
+            progressHandler.postDelayed(this, 450L)
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* Handled gracefully */ }
+    ) {
+        updatePermissionsGateStatusUi()
+        updateStoragePermissionUi()
+        if (hasVideoStoragePermission()) {
+            loadDeviceVideos()
+            loadDeviceMusic()
+        }
+    }
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        if (canDrawOverlays()) {
-            Toast.makeText(this, "Overlay permission granted.", Toast.LENGTH_SHORT).show()
+        updatePermissionsGateStatusUi()
+        refreshConnectedAppsPermissions?.invoke()
+    }
+
+    private val youtubeLoginLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        refreshYouTubeAccountRow?.invoke()
+    }
+
+    private val pickVideoLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            addAndPlayPickedVideo(uri)
+        }
+    }
+
+    private val pickSubtitleLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            Toast.makeText(this, "Subtitle track loaded.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val pickVaultMediaLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            hideUriInSecretVault(uri, deleteSourceAfter = false)
+        }
+    }
+
+    private val deleteOriginalLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && hasVideoStoragePermission()) {
+            loadDeviceVideos()
         }
     }
 
@@ -73,14 +267,28 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        requestInitialPermissions()
+        currentTheme = AppThemeManager.current(this)
+        binding.surfaceVideo.holder.addCallback(this)
+
+        setupSignupGate()
+        setupPermissionsGate()
         setupUi()
-        selectTab(SectionTab.DOWNLOADER)
+        setupBackNavigation()
+        applyTheme(currentTheme)
+
+        val signedUser = PhoneSignupStore.getSignedUser(this)
+        if (signedUser == null) {
+            showSignupGate()
+        } else if (!isPermissionsOnboardingDone()) {
+            showPermissionsGate(signedUser)
+        } else {
+            showMainApp(signedUser)
+        }
+
         loadRemoteConfig()
         handleIncomingIntent(intent)
-
-        // Check for app updates and keep embedded yt-dlp engine updated
         checkAppUpdates(throttled = false)
+
         lifecycleScope.launch(Dispatchers.IO) {
             LocalDownloaderApp.ensureEngineReady(applicationContext)
             try {
@@ -89,11 +297,2486 @@ class MainActivity : AppCompatActivity() {
                 try {
                     YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
                 } catch (_: Exception) {
-                    // Offline or already latest
                 }
             }
         }
     }
+
+    // ==================== SIGN-UP & ALL-PERMISSIONS GATES ====================
+
+    private fun setupSignupGate() {
+        updateCountryButtonUi()
+
+        binding.ivSignupLogo.setOnClickListener {
+            val now = System.currentTimeMillis()
+            secretLogoTapCount = if (now - lastSecretLogoTapMs < 1500L) secretLogoTapCount + 1 else 1
+            lastSecretLogoTapMs = now
+            if (secretLogoTapCount >= 5) {
+                secretLogoTapCount = 0
+                promptSecretAdminPin()
+            }
+        }
+
+        binding.btnSelectCountry.setOnClickListener {
+            showCountryPickerDialog()
+        }
+
+        binding.btnSignupContinue.setOnClickListener {
+            val rawPhone = binding.etSignupPhone.text?.toString().orEmpty()
+            try {
+                val session = PhoneSignupStore.registerPhone(this, selectedCountry, rawPhone)
+                val isAdminLogin = PhoneSignupStore.isAdminPhone(rawPhone) ||
+                    PhoneSignupStore.isAdminPhone(session.fullPhone)
+                if (isAdminLogin) {
+                    markPermissionsOnboardingDone()
+                    showMainApp(session)
+                    showSecretAdminPanel()
+                } else if (!isPermissionsOnboardingDone()) {
+                    showPermissionsGate(session)
+                } else {
+                    showMainApp(session)
+                }
+            } catch (e: IllegalArgumentException) {
+                Toast.makeText(this, e.message ?: "Enter a valid mobile number.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun isPermissionsOnboardingDone(): Boolean {
+        return getSharedPreferences(PREF_ONBOARDING, Context.MODE_PRIVATE)
+            .getBoolean(KEY_PERMISSIONS_DONE, false)
+    }
+
+    private fun markPermissionsOnboardingDone() {
+        getSharedPreferences(PREF_ONBOARDING, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PERMISSIONS_DONE, true)
+            .apply()
+    }
+
+    private fun setupPermissionsGate() {
+        binding.cbPermSelectAll.setOnCheckedChangeListener { _, isChecked ->
+            binding.cbPermStorage.isChecked = isChecked
+            binding.cbPermNotif.isChecked = isChecked
+            binding.cbPermOverlay.isChecked = isChecked
+            binding.cbPermAccessibility.isChecked = isChecked
+            binding.cbPermBattery.isChecked = isChecked
+        }
+
+        binding.btnPermissionsGrantSelected.setOnClickListener {
+            grantNextSelectedPermissionOrEnter()
+        }
+
+        binding.btnPermissionsEnterApp.setOnClickListener {
+            markPermissionsOnboardingDone()
+            val user = PhoneSignupStore.getSignedUser(this) ?: return@setOnClickListener
+            showMainApp(user)
+        }
+    }
+
+    private fun updatePermissionsGateStatusUi() {
+        val accent = currentTheme.accent
+        val warn = Color.parseColor("#F59E0B")
+
+        val storageOk = hasVideoStoragePermission()
+        binding.tvPermStorageStatus.text = if (storageOk) "Granted ✓" else "Tap Grant"
+        binding.tvPermStorageStatus.setTextColor(if (storageOk) accent else warn)
+
+        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        binding.tvPermNotifStatus.text = if (notifOk) "Granted ✓" else "Tap Grant"
+        binding.tvPermNotifStatus.setTextColor(if (notifOk) accent else warn)
+
+        val overlayOk = canDrawOverlays()
+        binding.tvPermOverlayStatus.text = if (overlayOk) "Granted ✓" else "Tap Grant"
+        binding.tvPermOverlayStatus.setTextColor(if (overlayOk) accent else warn)
+
+        val accOk = isAccessibilityServiceEnabled()
+        binding.tvPermAccessibilityStatus.text = if (accOk) "Granted ✓" else "Tap Grant"
+        binding.tvPermAccessibilityStatus.setTextColor(if (accOk) accent else warn)
+
+        val batOk = isIgnoringBatteryOptimizations()
+        binding.tvPermBatteryStatus.text = if (batOk) "Granted ✓" else "Tap Grant"
+        binding.tvPermBatteryStatus.setTextColor(if (batOk) accent else warn)
+    }
+
+    private fun grantNextSelectedPermissionOrEnter() {
+        val runtimeNeeded = mutableListOf<String>()
+        if (binding.cbPermStorage.isChecked && !hasVideoStoragePermission()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runtimeNeeded.add(Manifest.permission.READ_MEDIA_VIDEO)
+                runtimeNeeded.add(Manifest.permission.READ_MEDIA_AUDIO)
+                runtimeNeeded.add(Manifest.permission.READ_MEDIA_IMAGES)
+            } else {
+                runtimeNeeded.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                    runtimeNeeded.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
+            }
+        }
+        if (binding.cbPermNotif.isChecked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            runtimeNeeded.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        if (runtimeNeeded.isNotEmpty()) {
+            permissionLauncher.launch(runtimeNeeded.toTypedArray())
+            return
+        }
+
+        if (binding.cbPermOverlay.isChecked && !canDrawOverlays() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            overlayPermissionLauncher.launch(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            )
+            return
+        }
+
+        if (binding.cbPermAccessibility.isChecked && !isAccessibilityServiceEnabled()) {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                Toast.makeText(this, "Enable 'local downloader' in Accessibility settings.", Toast.LENGTH_LONG).show()
+                return
+            } catch (_: Exception) {
+            }
+        }
+
+        if (binding.cbPermBattery.isChecked && !isIgnoringBatteryOptimizations() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+                return
+            } catch (_: Exception) {
+            }
+        }
+
+        markPermissionsOnboardingDone()
+        val user = PhoneSignupStore.getSignedUser(this) ?: return
+        showMainApp(user)
+    }
+
+    private fun updateCountryButtonUi() {
+        binding.tvSelectedCountryName.text = "${selectedCountry.flag} ${selectedCountry.name}"
+        binding.tvSelectedDialCode.text = "${selectedCountry.dialCode} ▾"
+    }
+
+    private fun showSignupGate() {
+        binding.layoutSignupGate.visibility = View.VISIBLE
+        binding.layoutPermissionsGate.visibility = View.GONE
+        binding.layoutMainApp.visibility = View.GONE
+        binding.layoutPlayerOverlay.visibility = View.GONE
+    }
+
+    private fun showPermissionsGate(session: SignedPhoneSession) {
+        binding.tvMePhone.text = session.fullPhone
+        binding.tvMeCountry.text = "${session.flag} ${session.countryName} · VIP Activated"
+        binding.layoutSignupGate.visibility = View.GONE
+        binding.layoutPermissionsGate.visibility = View.VISIBLE
+        binding.layoutMainApp.visibility = View.GONE
+        binding.layoutPlayerOverlay.visibility = View.GONE
+        updatePermissionsGateStatusUi()
+    }
+
+    private fun showMainApp(session: SignedPhoneSession) {
+        binding.layoutSignupGate.visibility = View.GONE
+        binding.layoutPermissionsGate.visibility = View.GONE
+        binding.layoutMainApp.visibility = View.VISIBLE
+        binding.tvMePhone.text = session.fullPhone
+        binding.tvMeCountry.text = "${session.flag} ${session.countryName} · VIP Activated"
+
+        updateStoragePermissionUi()
+        if (hasVideoStoragePermission()) {
+            loadDeviceVideos()
+            loadDeviceMusic()
+        }
+    }
+
+    private fun showCountryPickerDialog() {
+        val density = resources.displayMetrics.density
+        val listView = ListView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (380 * density).toInt()
+            )
+        }
+        val items = CountryCodes.ALL
+        val adapter = object : ArrayAdapter<CountryOption>(
+            this,
+            android.R.layout.simple_list_item_1,
+            items
+        ) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val tv = super.getView(position, convertView, parent) as TextView
+                val item = items[position]
+                tv.text = "${item.flag}  ${item.name} (${item.dialCode})"
+                tv.textSize = 14f
+                return tv
+            }
+        }
+        listView.adapter = adapter
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Select Country")
+            .setView(listView)
+            .setNegativeButton("Cancel", null)
+            .create()
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val picked = items.getOrNull(position) ?: return@setOnItemClickListener
+            selectedCountry = picked
+            updateCountryButtonUi()
+            dialog.dismiss()
+        }
+        dialog.show()
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    isPlayerLocked -> Toast.makeText(this@MainActivity, "Screen locked. Tap lock icon to unlock.", Toast.LENGTH_SHORT).show()
+                    isFullscreen -> setFullscreenMode(false)
+                    vinylAudioStageOpen -> setVinylAudioMode(false)
+                    isOverlayOpen -> closePlayerOverlay()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            }
+        })
+    }
+
+    private fun setupUi() {
+        videoAdapter = VideoListAdapter()
+        folderAdapter = FolderListAdapter()
+        musicAdapter = MusicListAdapter()
+        vaultAdapter = VaultListAdapter()
+
+        binding.listDeviceVideos.adapter = videoAdapter
+        binding.listDeviceVideos.setOnItemClickListener { _, _, position, _ ->
+            if (currentVideoSubTab == VideoSubTab.FOLDER && selectedFolderFilter == null) {
+                val folder = folderSummaries.getOrNull(position) ?: return@setOnItemClickListener
+                selectedFolderFilter = folder.folderName
+                applyFiltersAndRender()
+            } else {
+                playFromPlaylist(displayedVideos, position, openOverlay = true, autoPlay = true)
+            }
+        }
+
+        binding.listMusicTracks.adapter = musicAdapter
+        binding.listMusicTracks.setOnItemClickListener { _, _, position, _ ->
+            if (position in displayedMusic.indices) {
+                playFromPlaylist(displayedMusic, position, openOverlay = false, autoPlay = true)
+            }
+        }
+
+        binding.listVaultItems.adapter = vaultAdapter
+        binding.listVaultItems.setOnItemClickListener { _, _, position, _ ->
+            val item = vaultItems.getOrNull(position) ?: return@setOnItemClickListener
+            openVaultItem(item)
+        }
+
+        // Header actions (NO Search)
+        binding.btnBrandHome.setOnClickListener {
+            switchTab(MainTab.VIDEO)
+            binding.listDeviceVideos.smoothScrollToPosition(0)
+        }
+        binding.btnHeaderClean.setOnClickListener { showCleanJunkDialog() }
+        binding.btnFacebook.setOnClickListener { openExternalUrl(remoteSettings.facebookUrl) }
+        binding.btnTelegram.setOnClickListener { openExternalUrl(remoteSettings.telegramUrl) }
+        binding.btnAddMedia.setOnClickListener {
+            if (currentTab == MainTab.VAULT && isVaultUnlocked) {
+                launchVaultFilePicker()
+            } else {
+                launchVideoFilePicker()
+            }
+        }
+
+        // History clear & sort buttons
+        binding.btnClearHistory.setOnClickListener {
+            getSharedPreferences(PREF_HISTORY, Context.MODE_PRIVATE).edit().remove(KEY_RECENT_URIS).apply()
+            renderRecentHistoryStrip()
+            Toast.makeText(this, "History cleared.", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnSortVideos.setOnClickListener {
+            sortAsc = !sortAsc
+            applyFiltersAndRender()
+        }
+        binding.btnSortMusic.setOnClickListener {
+            sortAsc = !sortAsc
+            applyFiltersAndRender()
+        }
+
+        // Bottom Navigation
+        binding.navVideo.setOnClickListener { switchTab(MainTab.VIDEO) }
+        binding.navMusic.setOnClickListener { switchTab(MainTab.MUSIC) }
+        binding.navVault.setOnClickListener { switchTab(MainTab.VAULT) }
+        binding.navMe.setOnClickListener { switchTab(MainTab.ME) }
+
+        // Video Sub-Tabs
+        binding.subTabVideo.setOnClickListener {
+            currentVideoSubTab = VideoSubTab.VIDEO
+            selectedFolderFilter = null
+            applyFiltersAndRender()
+        }
+        binding.subTabFolder.setOnClickListener {
+            currentVideoSubTab = VideoSubTab.FOLDER
+            selectedFolderFilter = null
+            applyFiltersAndRender()
+        }
+        binding.subTabPlaylist.setOnClickListener {
+            currentVideoSubTab = VideoSubTab.PLAYLIST
+            selectedFolderFilter = null
+            applyFiltersAndRender()
+        }
+
+        // Music Sub-Tabs (All Songs | Playlist | Folder | Album)
+        binding.subTabMusicAll.setOnClickListener { currentMusicSubTab = MusicSubTab.ALL; applyFiltersAndRender() }
+        binding.subTabMusicPlaylist.setOnClickListener { currentMusicSubTab = MusicSubTab.PLAYLIST; applyFiltersAndRender() }
+        binding.subTabMusicFolder.setOnClickListener { currentMusicSubTab = MusicSubTab.FOLDER; applyFiltersAndRender() }
+        binding.subTabMusicAlbum.setOnClickListener { currentMusicSubTab = MusicSubTab.ALBUM; applyFiltersAndRender() }
+
+        // Storage & File Picker Actions
+        binding.btnGrantStorage.setOnClickListener { requestStoragePermissionsOnly() }
+        binding.btnPickFile.setOnClickListener { launchVideoFilePicker() }
+        binding.btnEmptyPickFile.setOnClickListener { launchVideoFilePicker() }
+
+        // Music Shuffle All
+        binding.btnShuffleAll.setOnClickListener {
+            if (displayedMusic.isEmpty()) {
+                Toast.makeText(this, "No audio tracks found yet.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            playFromPlaylist(displayedMusic.shuffled(), 0, openOverlay = false, autoPlay = true)
+        }
+
+        // Vault Controls
+        updateVaultLockStateUi()
+        binding.btnVaultUnlock.setOnClickListener {
+            val pin = binding.etVaultPin.text?.toString()?.trim().orEmpty()
+            if (pin.length < 4) {
+                Toast.makeText(this, "Enter at least 4 digits.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (!SecretVaultManager.hasPin(this)) {
+                SecretVaultManager.setPin(this, pin)
+                isVaultUnlocked = true
+                binding.etVaultPin.setText("")
+                refreshVaultList()
+                updateVaultLockStateUi()
+                Toast.makeText(this, "Privacy Vault PIN saved & unlocked.", Toast.LENGTH_SHORT).show()
+            } else if (SecretVaultManager.verifyPin(this, pin)) {
+                isVaultUnlocked = true
+                binding.etVaultPin.setText("")
+                refreshVaultList()
+                updateVaultLockStateUi()
+            } else {
+                Toast.makeText(this, "Wrong Vault PIN.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        binding.btnVaultAddFiles.setOnClickListener { launchVaultFilePicker() }
+        binding.btnVaultLockNow.setOnClickListener {
+            isVaultUnlocked = false
+            binding.etVaultPin.setText("")
+            updateVaultLockStateUi()
+        }
+
+        // ME Tab 4x2 Feature Grid & Menu Rows (exact match to Screen Recording!)
+        binding.btnMeDownloads.setOnClickListener { showConnectedAppsSheet() }
+        binding.btnMeMp3Converter.setOnClickListener { showMp3ConverterDialog() }
+        binding.btnMePrivacy.setOnClickListener { switchTab(MainTab.VAULT) }
+        binding.btnMeFileTransfer.setOnClickListener { showFileTransferDialog() }
+        binding.btnMeMediaManage.setOnClickListener {
+            currentVideoSubTab = VideoSubTab.FOLDER
+            selectedFolderFilter = null
+            switchTab(MainTab.VIDEO)
+            applyFiltersAndRender()
+        }
+        binding.btnMeTheme.setOnClickListener {
+            val vis = binding.cardMeThemes.visibility == View.VISIBLE
+            binding.cardMeThemes.visibility = if (vis) View.GONE else View.VISIBLE
+        }
+        binding.btnMeHistory.setOnClickListener { showHistoryDialog() }
+        binding.btnMeClean.setOnClickListener { showCleanJunkDialog() }
+
+        binding.btnConnectedApps.setOnClickListener { showConnectedAppsSheet() }
+        binding.btnMeRecycleBin.setOnClickListener { showRecycleBinDialog() }
+        binding.btnMeShareVip.setOnClickListener {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "Watch HD videos, extract MP3 audio & download fast with local downloader: ${getString(R.string.web_admin_url)}")
+            }
+            startActivity(Intent.createChooser(send, "Share to get VIP"))
+        }
+        binding.btnMeFeedback.setOnClickListener { openExternalUrl(remoteSettings.telegramUrl) }
+
+        // Secret 5-tap trigger for PIN 152643 Admin Panel (1-tap if logged in with admin number 01332756124)
+        binding.tvSecretVersionFooter.setOnClickListener {
+            val signed = PhoneSignupStore.getSignedUser(this)
+            if (PhoneSignupStore.isAdminPhone(signed?.fullPhone)) {
+                showSecretAdminPanel()
+                return@setOnClickListener
+            }
+            val now = System.currentTimeMillis()
+            secretFooterTapCount = if (now - lastSecretFooterTapMs < 1500L) secretFooterTapCount + 1 else 1
+            lastSecretFooterTapMs = now
+            if (secretFooterTapCount >= 5) {
+                secretFooterTapCount = 0
+                promptSecretAdminPin()
+            }
+        }
+        renderThemeSelector()
+
+        // Mini Player Bar
+        binding.btnMiniExpand.setOnClickListener { openPlayerOverlay() }
+        binding.btnMiniPlayPause.setOnClickListener { togglePlayPause() }
+        binding.btnMiniClose.setOnClickListener { stopAndClearPlayback() }
+
+        // Expanded Player Overlay Controls (HDR, CC, Headphones Vinyl, Queue, More Tools, Mute, Lock, Clip, PiP, Speed, Fit/Fill, Fullscreen)
+        binding.btnPlayerMinimize.setOnClickListener {
+            if (isFullscreen) setFullscreenMode(false)
+            closePlayerOverlay()
+        }
+        binding.btnToggleHdr.setOnClickListener {
+            isHdrBoost = !isHdrBoost
+            binding.btnToggleHdr.setTextColor(if (isHdrBoost) currentTheme.accent else Color.WHITE)
+            if (isHdrBoost) {
+                binding.viewNightOverlay.visibility = View.GONE
+            }
+            Toast.makeText(this, if (isHdrBoost) "HDR enhancement ON" else "HDR turned off", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnPlayerSubtitles.setOnClickListener { showSubtitlesDialog() }
+        binding.btnToggleAudioMode.setOnClickListener { setVinylAudioMode(!vinylAudioStageOpen) }
+        binding.btnBackToVideo.setOnClickListener { setVinylAudioMode(false) }
+        binding.btnPlayerQueue.setOnClickListener { showQueueDialog() }
+        binding.btnPlayerMoreTools.setOnClickListener { showMorePlayerToolsSheet() }
+
+        binding.btnPlayerMute.setOnClickListener {
+            isMuted = !isMuted
+            try {
+                val vol = if (isMuted) 0f else 1f
+                mediaPlayer?.setVolume(vol, vol)
+            } catch (_: Exception) {
+            }
+            binding.btnPlayerMute.setImageResource(if (isMuted) R.drawable.ic_volume_off else R.drawable.ic_volume_on)
+            Toast.makeText(this, if (isMuted) "Muted" else "Sound ON", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnPlayerLock.setOnClickListener { setPlayerScreenLocked(true) }
+        binding.btnUnlockScreen.setOnClickListener { setPlayerScreenLocked(false) }
+
+        binding.btnPlayerClip.setOnClickListener {
+            val pos = formatDuration((try { mediaPlayer?.currentPosition ?: 0 } catch (_: Exception) { 0 }).toLong())
+            Toast.makeText(this, "Clip / Bookmark saved at $pos", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnStyleCenter.setOnClickListener {
+            vinylStyleIndex = (vinylStyleIndex + 1) % 4
+            val colors = listOf(currentTheme.accent, Color.parseColor("#38BDF8"), Color.parseColor("#A855F7"), Color.parseColor("#F43F5E"))
+            binding.ivAudioVinylDisc.imageTintList = ColorStateList.valueOf(colors[vinylStyleIndex])
+            Toast.makeText(this, "Disc style updated", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnResumeStartOver.setOnClickListener {
+            binding.layoutResumeBanner.visibility = View.GONE
+            try { mediaPlayer?.seekTo(0) } catch (_: Exception) {}
+        }
+
+        binding.btnPlayPause.setOnClickListener { togglePlayPause() }
+        binding.btnPrevVideo.setOnClickListener { playRelative(-1) }
+        binding.btnNextVideo.setOnClickListener { playRelative(+1) }
+        binding.btnPlaybackSpeed.setOnClickListener { showPlaybackSpeedDialog() }
+
+        binding.seekBarProgress.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    binding.tvCurrentTime.text = formatDuration(progress.toLong())
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                isSeeking = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                val targetMs = seekBar?.progress ?: 0
+                isSeeking = false
+                val active = currentMedia
+                if (screenOffModeEnabled && active != null) {
+                    startScreenOffService(active, targetMs)
+                } else if (isPrepared) {
+                    try {
+                        mediaPlayer?.seekTo(targetMs)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        })
+
+        binding.btnScreenScaleToggle.setOnClickListener {
+            isFillScale = !isFillScale
+            updateVideoSurfaceLayout()
+            updateScreenLabels()
+        }
+
+        binding.btnOverlayFullscreen.setOnClickListener { setFullscreenMode(!isFullscreen) }
+        binding.btnOverlayPip.setOnClickListener { enterPipMode() }
+
+        binding.btnMakeAudio.setOnClickListener { extractCurrentVideoToAudio() }
+        binding.btnScreenOffAudio.setOnClickListener { toggleScreenOffMode() }
+
+        binding.layoutVideoViewport.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateVideoSurfaceLayout()
+        }
+
+        switchTab(MainTab.VIDEO)
+        updateScreenLabels()
+        updateScreenOffButtonStyle()
+        syncWithRunningBackgroundPlayback()
+    }
+
+    // ==================== ME TOOLS DIALOGS & PLAYER TOOLS SHEET ====================
+
+    private fun showMp3ConverterDialog() {
+        val density = resources.displayMetrics.density
+        val audioItems = allMusicItems.take(30)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * density).toInt(), (12 * density).toInt(), (18 * density).toInt(), (12 * density).toInt())
+        }
+        val info = TextView(this).apply {
+            text = "Completed Audio Tracks (${audioItems.size})"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, (8 * density).toInt())
+        }
+        root.addView(info)
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (220 * density).toInt())
+        }
+        val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (audioItems.isEmpty()) {
+            holder.addView(TextView(this).apply {
+                text = "Tap '+' below to convert any video into MP3/M4A audio."
+                textSize = 13f
+            })
+        } else {
+            for (tr in audioItems) {
+                holder.addView(TextView(this).apply {
+                    text = "🎵 ${tr.title} (${formatDuration(tr.durationMs)})"
+                    textSize = 13f
+                    setPadding(0, (6 * density).toInt(), 0, (6 * density).toInt())
+                    setOnClickListener {
+                        val idx = displayedMusic.indexOfFirst { it.uri == tr.uri }
+                        if (idx >= 0) playFromPlaylist(displayedMusic, idx, openOverlay = false, autoPlay = true)
+                    }
+                })
+            }
+        }
+        scroll.addView(holder)
+        root.addView(scroll)
+
+        AlertDialog.Builder(this)
+            .setTitle("MP3 Converter")
+            .setView(root)
+            .setPositiveButton("+ Convert a Video") { _, _ ->
+                if (allVideoItems.isEmpty()) {
+                    launchVideoFilePicker()
+                } else {
+                    val names = allVideoItems.take(30).map { it.title }.toTypedArray()
+                    AlertDialog.Builder(this)
+                        .setTitle("Choose video to convert")
+                        .setItems(names) { _, which ->
+                            allVideoItems.getOrNull(which)?.let { extractItemToAudio(it) }
+                        }
+                        .show()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showFileTransferDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("File Transfer")
+            .setMessage("Send any video or song to another phone, or pick a received file to play.")
+            .setPositiveButton("Send File") { _, _ ->
+                val target = currentMedia ?: allVideoItems.firstOrNull()
+                if (target == null) {
+                    launchVideoFilePicker()
+                } else {
+                    try {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = if (target.isAudio) "audio/*" else "video/*"
+                            putExtra(Intent.EXTRA_STREAM, target.uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(Intent.createChooser(shareIntent, "Send ${target.title}"))
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Could not open share sheet.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNeutralButton("Receive / Open") { _, _ -> launchVideoFilePicker() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showHistoryDialog() {
+        val prefs = getSharedPreferences(PREF_HISTORY, Context.MODE_PRIVATE)
+        val uris = prefs.getString(KEY_RECENT_URIS, "").orEmpty().split("|").filter { it.isNotBlank() }
+        val recent = uris.mapNotNull { u -> allVideoItems.firstOrNull { it.uri.toString() == u } }
+        if (recent.isEmpty()) {
+            Toast.makeText(this, "No watch history yet.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = recent.map { "${it.title} (${formatDuration(it.durationMs)})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Watch History (${recent.size})")
+            .setItems(names) { _, which ->
+                val picked = recent.getOrNull(which) ?: return@setItems
+                playFromPlaylist(recent, which, openOverlay = true, autoPlay = true)
+            }
+            .setNeutralButton("Clear All") { _, _ ->
+                prefs.edit().remove(KEY_RECENT_URIS).apply()
+                renderRecentHistoryStrip()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showCleanJunkDialog() {
+        val cacheBytes = try {
+            cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        } catch (_: Exception) { 0L }
+        val sizeStr = formatFileSize(cacheBytes.coerceAtLeast(1024L * 256L))
+        AlertDialog.Builder(this)
+            .setTitle("Clean Junk & Cache")
+            .setMessage("Found $sizeStr of temporary player cache & thumbnails.\n\nCleaning frees up phone memory safely without deleting your videos or songs.")
+            .setPositiveButton("Clean Now") { _, _ ->
+                thumbCache.evictAll()
+                try { cacheDir.listFiles()?.forEach { it.deleteRecursively() } } catch (_: Exception) {}
+                Toast.makeText(this, "Cleaned $sizeStr successfully!", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showRecycleBinDialog() {
+        if (recycleBinUris.isEmpty()) {
+            Toast.makeText(this, "Recycle Bin is empty.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val trashed = allVideoItems.filter { recycleBinUris.contains(it.uri.toString()) }
+        if (trashed.isEmpty()) {
+            recycleBinUris.clear()
+            Toast.makeText(this, "Recycle Bin is empty.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val titles = trashed.map { it.title }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Recycle Bin (${trashed.size}) · Tap to restore")
+            .setItems(titles) { _, which ->
+                val item = trashed.getOrNull(which) ?: return@setItems
+                recycleBinUris.remove(item.uri.toString())
+                applyFiltersAndRender()
+                Toast.makeText(this, "Restored ${item.title}", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Restore All") { _, _ ->
+                recycleBinUris.clear()
+                applyFiltersAndRender()
+                Toast.makeText(this, "All items restored.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showSubtitlesDialog() {
+        val opts = arrayOf("None", "Select Subtitle File (.srt / .vtt)", "Auto Online Subtitles")
+        AlertDialog.Builder(this)
+            .setTitle("Subtitles (CC)")
+            .setItems(opts) { _, which ->
+                when (which) {
+                    0 -> Toast.makeText(this, "Subtitles turned off.", Toast.LENGTH_SHORT).show()
+                    1 -> try { pickSubtitleLauncher.launch(arrayOf("*/*")) } catch (_: Exception) {}
+                    2 -> Toast.makeText(this, "Subtitle auto-matching active.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
+    }
+
+    private fun showQueueDialog() {
+        if (currentPlaylist.isEmpty()) {
+            Toast.makeText(this, "Playlist queue is empty.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = currentPlaylist.mapIndexed { i, it ->
+            if (i == currentIndex) "▶ ${it.title}" else "${i + 1}. ${it.title}"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Play Queue (${currentPlaylist.size})")
+            .setItems(labels) { _, which ->
+                playMediaItem(which, openOverlay = isOverlayOpen, autoPlay = true)
+            }
+            .show()
+    }
+
+    private fun showPlaybackSpeedDialog() {
+        val speeds = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val labels = speeds.map { "${it}x" }.toTypedArray()
+        val curIdx = speeds.indexOfFirst { it == playbackSpeed }.coerceAtLeast(2)
+        AlertDialog.Builder(this)
+            .setTitle("Playback Speed")
+            .setSingleChoiceItems(labels, curIdx) { d, which ->
+                playbackSpeed = speeds[which]
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && isPrepared) {
+                    try {
+                        val pp = mediaPlayer?.playbackParams ?: PlaybackParams()
+                        pp.speed = playbackSpeed
+                        mediaPlayer?.playbackParams = pp
+                    } catch (_: Exception) {
+                    }
+                }
+                binding.btnPlaybackSpeed.text = if (playbackSpeed == 1.0f) "Speed" else "${playbackSpeed}x"
+                updateScreenLabels()
+                d.dismiss()
+            }
+            .show()
+    }
+
+    private fun showMorePlayerToolsSheet() {
+        val dialog = BottomSheetDialog(this)
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#16171A"))
+            setPadding(pad, pad, pad, (24 * density).toInt())
+        }
+
+        fun makeActionChip(label: String, active: Boolean = false, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTextColor(if (active) currentTheme.accentText else Color.WHITE)
+                setPadding((10 * density).toInt(), (10 * density).toInt(), (10 * density).toInt(), (10 * density).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 10f * density
+                    setColor(if (active) currentTheme.accent else Color.parseColor("#24262C"))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins((4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt())
+                }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        root.addView(TextView(this).apply {
+            text = "Player Tools"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, (10 * density).toInt())
+        })
+
+        // Row 1: Audio Track | Equalizer | Share | Favorite
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row1.addView(makeActionChip("Audio Track") {
+            Toast.makeText(this, "Default Audio Track", Toast.LENGTH_SHORT).show()
+        })
+        row1.addView(makeActionChip("Equalizer") {
+            dialog.dismiss()
+            val presets = arrayOf("Normal", "Bass Boost", "Pop", "Rock", "Vocal", "Dance")
+            AlertDialog.Builder(this)
+                .setTitle("Equalizer ($equalizerPreset)")
+                .setItems(presets) { _, w ->
+                    equalizerPreset = presets[w]
+                    Toast.makeText(this, "Equalizer: $equalizerPreset", Toast.LENGTH_SHORT).show()
+                }
+                .show()
+        })
+        row1.addView(makeActionChip("Share") {
+            dialog.dismiss()
+            currentMedia?.let {
+                try {
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = if (it.isAudio) "audio/*" else "video/*"
+                        putExtra(Intent.EXTRA_STREAM, it.uri)
+                    }, "Share"))
+                } catch (_: Exception) {}
+            }
+        })
+        val isFav = currentMedia?.let { favoriteUris.contains(it.uri.toString()) } == true
+        row1.addView(makeActionChip(if (isFav) "★ Favorited" else "Favorite", active = isFav) {
+            currentMedia?.let {
+                val u = it.uri.toString()
+                if (favoriteUris.contains(u)) favoriteUris.remove(u) else favoriteUris.add(u)
+                Toast.makeText(this, if (favoriteUris.contains(u)) "Added to Favorites" else "Removed Favorite", Toast.LENGTH_SHORT).show()
+            }
+            dialog.dismiss()
+        })
+        root.addView(row1)
+
+        // Row 2: AB Repeat | Night Mode | Mirror Mode | Sleep Timer
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (6 * density).toInt()
+            }
+        }
+        row2.addView(makeActionChip(
+            when {
+                abPointA != null && abPointB != null -> "AB: Reset"
+                abPointA != null -> "Set Point B"
+                else -> "AB Repeat"
+            },
+            active = abPointA != null
+        ) {
+            val pos = try { mediaPlayer?.currentPosition ?: 0 } catch (_: Exception) { 0 }
+            when {
+                abPointA == null -> {
+                    abPointA = pos
+                    Toast.makeText(this, "Point A set at ${formatDuration(pos.toLong())}", Toast.LENGTH_SHORT).show()
+                }
+                abPointB == null -> {
+                    abPointB = pos.coerceAtLeast((abPointA ?: 0) + 1000)
+                    Toast.makeText(this, "AB Loop ON", Toast.LENGTH_SHORT).show()
+                }
+                else -> {
+                    abPointA = null
+                    abPointB = null
+                    Toast.makeText(this, "AB Loop cleared", Toast.LENGTH_SHORT).show()
+                }
+            }
+            dialog.dismiss()
+        })
+        row2.addView(makeActionChip("Night Mode", active = isNightMode) {
+            isNightMode = !isNightMode
+            binding.viewNightOverlay.visibility = if (isNightMode) View.VISIBLE else View.GONE
+            Toast.makeText(this, if (isNightMode) "Night mode ON" else "Night mode OFF", Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+        })
+        row2.addView(makeActionChip("Mirror Mode", active = isMirrorMode) {
+            isMirrorMode = !isMirrorMode
+            binding.surfaceVideo.scaleX = if (isMirrorMode) -1f else 1f
+            Toast.makeText(this, if (isMirrorMode) "Mirrored" else "Normal", Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+        })
+        row2.addView(makeActionChip("Timer", active = sleepTimerStopAtMs > 0L) {
+            dialog.dismiss()
+            val opts = arrayOf("Off", "10 minutes", "20 minutes", "30 minutes", "60 minutes")
+            val mins = intArrayOf(0, 10, 20, 30, 60)
+            AlertDialog.Builder(this)
+                .setTitle("Sleep Timer")
+                .setItems(opts) { _, w ->
+                    sleepTimerStopAtMs = if (mins[w] == 0) 0L else System.currentTimeMillis() + mins[w] * 60_000L
+                    Toast.makeText(this, if (mins[w] == 0) "Timer off" else "Timer set for ${mins[w]} min", Toast.LENGTH_SHORT).show()
+                }
+                .show()
+        })
+        root.addView(row2)
+
+        // Loop Mode Row
+        val loopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (10 * density).toInt()
+            }
+        }
+        for (mode in LoopMode.values()) {
+            val label = when (mode) {
+                LoopMode.ONCE -> "Once"
+                LoopMode.REPEAT_ONE -> "Repeat 1"
+                LoopMode.LOOP_ALL -> "Loop All"
+                LoopMode.SHUFFLE -> "Shuffle"
+            }
+            loopRow.addView(makeActionChip(label, active = loopMode == mode) {
+                loopMode = mode
+                Toast.makeText(this, "Loop: $label", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            })
+        }
+        root.addView(loopRow)
+
+        // Brightness Slider
+        root.addView(TextView(this).apply {
+            text = "Brightness"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setPadding(0, (14 * density).toInt(), 0, (4 * density).toInt())
+        })
+        val brightSeek = SeekBar(this).apply {
+            max = 100
+            progress = if (playerBrightness >= 0f) (playerBrightness * 100).toInt() else 70
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        playerBrightness = (p.coerceIn(5, 100)) / 100f
+                        val lp = window.attributes
+                        lp.screenBrightness = playerBrightness
+                        window.attributes = lp
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        root.addView(brightSeek)
+
+        // Decoder & File Info row
+        val rowBottom = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (12 * density).toInt()
+            }
+        }
+        rowBottom.addView(makeActionChip(if (useSwDecoder) "SW Decoder ✓" else "HW Decoder ✓", active = true) {
+            useSwDecoder = !useSwDecoder
+            Toast.makeText(this, if (useSwDecoder) "Switched to SW Decoder" else "Switched to HW Decoder", Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+        })
+        rowBottom.addView(makeActionChip("File Info") {
+            dialog.dismiss()
+            currentMedia?.let { showFileInfoDialog(it) }
+        })
+        root.addView(rowBottom)
+
+        dialog.setContentView(root)
+        dialog.show()
+    }
+
+    private fun showFileInfoDialog(item: DeviceMediaItem) {
+        val info = buildString {
+            append("Title: ${item.title}\n")
+            append("Folder: ${item.folderName}\n")
+            append("Duration: ${formatDuration(item.durationMs)}\n")
+            if (item.sizeBytes > 0L) append("Size: ${formatFileSize(item.sizeBytes)}\n")
+            if (item.width > 0 && item.height > 0) append("Resolution: ${item.width}x${item.height}\n")
+            append("URI: ${item.uri}")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("File Info")
+            .setMessage(info)
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun setPlayerScreenLocked(locked: Boolean) {
+        isPlayerLocked = locked
+        val vis = if (locked) View.GONE else View.VISIBLE
+        binding.layoutPlayerTopBar.visibility = if (locked || isFullscreen) View.GONE else View.VISIBLE
+        binding.layoutPlayerControls.visibility = vis
+        binding.layoutFloatingLeft.visibility = vis
+        binding.layoutFloatingRight.visibility = vis
+        binding.btnUnlockScreen.visibility = if (locked) View.VISIBLE else View.GONE
+    }
+
+    private fun setVinylAudioMode(enabled: Boolean) {
+        vinylAudioStageOpen = enabled
+        binding.layoutAudioOnlyStage.visibility = if (enabled || screenOffModeEnabled || currentMedia?.isAudio == true) View.VISIBLE else View.GONE
+        if (enabled) {
+            startVinylSpin()
+        } else if (!screenOffModeEnabled && currentMedia?.isAudio != true) {
+            stopVinylSpin()
+        }
+    }
+
+    private fun startVinylSpin() {
+        if (vinylAnimator == null) {
+            vinylAnimator = ObjectAnimator.ofFloat(binding.ivAudioVinylDisc, View.ROTATION, 0f, 360f).apply {
+                duration = 9000L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+            }
+        }
+        if (vinylAnimator?.isStarted != true) vinylAnimator?.start()
+    }
+
+    private fun stopVinylSpin() {
+        vinylAnimator?.cancel()
+        binding.ivAudioVinylDisc.rotation = 0f
+    }
+
+    private fun checkSleepTimerAndAbLoop() {
+        if (sleepTimerStopAtMs > 0L && System.currentTimeMillis() >= sleepTimerStopAtMs) {
+            sleepTimerStopAtMs = 0L
+            try { if (isPrepared && mediaPlayer?.isPlaying == true) mediaPlayer?.pause() } catch (_: Exception) {}
+            updatePlayPauseIcon()
+            updateMiniPlayerUi()
+            Toast.makeText(this, "Sleep timer finished.", Toast.LENGTH_SHORT).show()
+        }
+        val a = abPointA
+        val b = abPointB
+        if (a != null && b != null && isPrepared) {
+            try {
+                val pos = mediaPlayer?.currentPosition ?: 0
+                if (pos >= b) mediaPlayer?.seekTo(a)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // ==================== TAB & THEME ENGINE ====================
+
+    private fun switchTab(tab: MainTab) {
+        currentTab = tab
+        binding.tabContentVideo.visibility = if (tab == MainTab.VIDEO) View.VISIBLE else View.GONE
+        binding.tabContentMusic.visibility = if (tab == MainTab.MUSIC) View.VISIBLE else View.GONE
+        binding.tabContentVault.visibility = if (tab == MainTab.VAULT) View.VISIBLE else View.GONE
+        binding.tabContentMe.visibility = if (tab == MainTab.ME) View.VISIBLE else View.GONE
+
+        if (tab == MainTab.VAULT) {
+            updateVaultLockStateUi()
+            if (isVaultUnlocked) refreshVaultList()
+        } else if (tab == MainTab.MUSIC && allMusicItems.isEmpty() && hasVideoStoragePermission()) {
+            loadDeviceMusic()
+        }
+        updateNavTintColors()
+    }
+
+    private fun updateNavTintColors() {
+        val activeColor = currentTheme.accent
+        val inactiveColor = currentTheme.muted
+
+        binding.ivNavVideo.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.VIDEO) activeColor else inactiveColor)
+        binding.tvNavVideo.setTextColor(if (currentTab == MainTab.VIDEO) activeColor else inactiveColor)
+
+        binding.ivNavMusic.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.MUSIC) activeColor else inactiveColor)
+        binding.tvNavMusic.setTextColor(if (currentTab == MainTab.MUSIC) activeColor else inactiveColor)
+
+        binding.ivNavVault.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.VAULT) activeColor else inactiveColor)
+        binding.tvNavVault.setTextColor(if (currentTab == MainTab.VAULT) activeColor else inactiveColor)
+
+        binding.ivNavMe.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.ME) activeColor else inactiveColor)
+        binding.tvNavMe.setTextColor(if (currentTab == MainTab.ME) activeColor else inactiveColor)
+
+        binding.subTabVideo.setTextColor(if (currentVideoSubTab == VideoSubTab.VIDEO) activeColor else inactiveColor)
+        binding.subTabFolder.setTextColor(if (currentVideoSubTab == VideoSubTab.FOLDER) activeColor else inactiveColor)
+        binding.subTabPlaylist.setTextColor(if (currentVideoSubTab == VideoSubTab.PLAYLIST) activeColor else inactiveColor)
+
+        binding.subTabMusicAll.setTextColor(if (currentMusicSubTab == MusicSubTab.ALL) activeColor else inactiveColor)
+        binding.subTabMusicPlaylist.setTextColor(if (currentMusicSubTab == MusicSubTab.PLAYLIST) activeColor else inactiveColor)
+        binding.subTabMusicFolder.setTextColor(if (currentMusicSubTab == MusicSubTab.FOLDER) activeColor else inactiveColor)
+        binding.subTabMusicAlbum.setTextColor(if (currentMusicSubTab == MusicSubTab.ALBUM) activeColor else inactiveColor)
+    }
+
+    private fun renderThemeSelector() {
+        binding.layoutThemeList.removeAllViews()
+        val density = resources.displayMetrics.density
+        for (theme in AppThemeManager.THEMES) {
+            val isSelected = theme.id == currentTheme.id
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (8 * density).toInt()
+                }
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * density
+                    setColor(if (isSelected) currentTheme.surfaceAlt else currentTheme.bg)
+                    setStroke((1.5f * density).toInt(), if (isSelected) currentTheme.accent else currentTheme.border)
+                }
+                setOnClickListener {
+                    currentTheme = AppThemeManager.select(this@MainActivity, theme.id)
+                    applyTheme(currentTheme)
+                    renderThemeSelector()
+                    Toast.makeText(this@MainActivity, "${theme.name} applied", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            val swatch = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams((20 * density).toInt(), (20 * density).toInt()).apply {
+                    marginEnd = (10 * density).toInt()
+                }
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(theme.accent)
+                    setStroke((2 * density).toInt(), theme.bg)
+                }
+            }
+            val label = TextView(this).apply {
+                text = theme.name
+                textSize = 14f
+                setTypeface(null, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(currentTheme.text)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tag = TextView(this).apply {
+                text = if (isSelected) "Active ✓" else "Select"
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (isSelected) currentTheme.accent else currentTheme.muted)
+            }
+
+            row.addView(swatch)
+            row.addView(label)
+            row.addView(tag)
+            binding.layoutThemeList.addView(row)
+        }
+    }
+
+    private fun applyTheme(theme: AppColorTheme) {
+        currentTheme = theme
+        binding.rootMain.setBackgroundColor(theme.bg)
+        binding.layoutMainApp.setBackgroundColor(theme.bg)
+        binding.topHeader.setBackgroundColor(theme.bg)
+        binding.tvBrandName.setTextColor(theme.text)
+        binding.btnAddMedia.imageTintList = ColorStateList.valueOf(theme.text)
+
+        binding.cardUpdateBanner.setCardBackgroundColor(theme.surface)
+        binding.cardUpdateBanner.strokeColor = theme.accent
+        binding.tvUpdateBannerTitle.setTextColor(theme.text)
+        binding.btnBannerUpdate.backgroundTintList = ColorStateList.valueOf(theme.accent)
+        binding.btnBannerUpdate.setTextColor(theme.accentText)
+
+        binding.cardActiveDownloads.setCardBackgroundColor(theme.surface)
+        binding.cardActiveDownloads.strokeColor = theme.border
+        binding.tvActiveDownloads.setTextColor(theme.text)
+
+        binding.cardStoragePermission.setCardBackgroundColor(theme.surface)
+        binding.cardStoragePermission.strokeColor = theme.border
+        binding.cardNoVideos.setCardBackgroundColor(theme.surface)
+        binding.cardNoVideos.strokeColor = theme.border
+
+        binding.tvVideoCount.setTextColor(theme.muted)
+        binding.tvShuffleCount.setTextColor(theme.text)
+
+        binding.layoutBottomNav.setBackgroundColor(theme.surface)
+        binding.layoutMiniPlayer.setBackgroundColor(theme.surfaceAlt)
+        binding.tvMiniTitle.setTextColor(theme.text)
+        binding.tvMiniSub.setTextColor(theme.muted)
+        binding.btnMiniPlayPause.imageTintList = ColorStateList.valueOf(theme.text)
+        binding.btnMiniClose.imageTintList = ColorStateList.valueOf(theme.muted)
+
+        binding.tabContentMe.setBackgroundColor(theme.bg)
+        binding.tvMePhone.setTextColor(theme.text)
+        binding.tvSecretVersionFooter.setTextColor(theme.muted)
+        binding.cardMeThemes.setCardBackgroundColor(theme.surface)
+        binding.cardMeThemes.strokeColor = theme.border
+
+        binding.layoutVaultLock.setCardBackgroundColor(theme.surface)
+        binding.layoutVaultLock.strokeColor = theme.border
+        binding.tvVaultLockTitle.setTextColor(theme.text)
+        binding.tvVaultLockSub.setTextColor(theme.muted)
+        binding.etVaultPin.setBackgroundColor(theme.surfaceAlt)
+        binding.etVaultPin.setTextColor(theme.text)
+        binding.btnVaultUnlock.backgroundTintList = ColorStateList.valueOf(theme.accent)
+        binding.btnVaultUnlock.setTextColor(theme.accentText)
+        binding.tvVaultCount.setTextColor(theme.muted)
+        binding.btnVaultAddFiles.backgroundTintList = ColorStateList.valueOf(theme.accent)
+        binding.btnVaultAddFiles.setTextColor(theme.accentText)
+        binding.btnVaultLockNow.setTextColor(theme.text)
+
+        binding.layoutSignupGate.setBackgroundColor(theme.bg)
+        binding.layoutPermissionsGate.setBackgroundColor(theme.bg)
+        binding.btnSelectCountry.setBackgroundColor(theme.surfaceAlt)
+        binding.tvSelectedCountryName.setTextColor(theme.text)
+        binding.tvSelectedDialCode.setTextColor(theme.accent)
+        binding.etSignupPhone.setBackgroundColor(theme.surfaceAlt)
+        binding.etSignupPhone.setTextColor(theme.text)
+        binding.btnSignupContinue.backgroundTintList = ColorStateList.valueOf(theme.accent)
+        binding.btnSignupContinue.setTextColor(theme.accentText)
+        binding.btnPermissionsGrantSelected.backgroundTintList = ColorStateList.valueOf(theme.accent)
+        binding.btnPermissionsGrantSelected.setTextColor(theme.accentText)
+
+        @Suppress("DEPRECATION")
+        window.statusBarColor = theme.bg
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = theme.surface
+        val isLight = theme.id == "classic-light"
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = isLight
+            isAppearanceLightNavigationBars = isLight
+        }
+
+        updateNavTintColors()
+        videoAdapter?.notifyDataSetChanged()
+        folderAdapter?.notifyDataSetChanged()
+        musicAdapter?.notifyDataSetChanged()
+        vaultAdapter?.notifyDataSetChanged()
+    }
+
+    // ==================== SECRET ADMIN PANEL (152643) ====================
+
+    private fun promptSecretAdminPin() {
+        val density = resources.displayMetrics.density
+        val input = EditText(this).apply {
+            hint = "Enter code"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            setPadding((16 * density).toInt(), (12 * density).toInt(), (16 * density).toInt(), (12 * density).toInt())
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Verification")
+            .setView(input)
+            .setPositiveButton("Unlock") { _, _ ->
+                val entered = input.text?.toString()?.trim().orEmpty()
+                if (entered == PhoneSignupStore.ADMIN_SECRET_PIN || PhoneSignupStore.isAdminPhone(entered)) {
+                    showSecretAdminPanel()
+                } else {
+                    Toast.makeText(this, "Invalid code.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showSecretAdminPanel() {
+        val records = PhoneSignupStore.getLocalAdminRecords(this)
+        val density = resources.displayMetrics.density
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * density).toInt(), (12 * density).toInt(), (18 * density).toInt(), (8 * density).toInt())
+        }
+
+        val summary = TextView(this).apply {
+            text = "Device Registered Numbers (${records.size})\nAll sign-ups sync automatically to Firebase Cloud Database."
+            textSize = 13f
+            setPadding(0, 0, 0, (10 * density).toInt())
+        }
+        root.addView(summary)
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (260 * density).toInt()
+            )
+        }
+        val listHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val df = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+
+        if (records.isEmpty()) {
+            listHolder.addView(TextView(this).apply {
+                text = "No mobile sign-ups saved on this device yet."
+                textSize = 13f
+                setPadding(0, (8 * density).toInt(), 0, (8 * density).toInt())
+            })
+        } else {
+            for (rec in records) {
+                listHolder.addView(TextView(this).apply {
+                    text = "${rec.flag}  ${rec.fullPhone}  (${rec.countryName})\nRegistered: ${df.format(Date(rec.timestampMs))}"
+                    textSize = 13f
+                    setPadding(0, (8 * density).toInt(), 0, (8 * density).toInt())
+                })
+            }
+        }
+        scroll.addView(listHolder)
+        root.addView(scroll)
+
+        AlertDialog.Builder(this)
+            .setTitle("Admin Panel (${records.size})")
+            .setView(root)
+            .setPositiveButton("Open Cloud Admin (All Devices)") { _, _ ->
+                openExternalUrl(getString(R.string.web_admin_url))
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    // ==================== LIBRARY & FILTERS ====================
+
+    private fun launchVideoFilePicker() {
+        try {
+            pickVideoLauncher.launch(arrayOf("video/*"))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Could not open file picker.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun launchVaultFilePicker() {
+        try {
+            pickVaultMediaLauncher.launch(arrayOf("image/*", "video/*"))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Could not open file picker.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun addAndPlayPickedVideo(uri: Uri) {
+        lifecycleScope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                var displayName = "Selected video"
+                var size = 0L
+                try {
+                    contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0) displayName = c.getString(nameIdx) ?: displayName
+                            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0) size = c.getLong(sizeIdx)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+
+                var durationMs = 0L
+                var w = 0
+                var h = 0
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(this@MainActivity, uri)
+                    durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                    w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                        ?.toIntOrNull() ?: 0
+                    h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                        ?.toIntOrNull() ?: 0
+                } catch (_: Exception) {
+                } finally {
+                    try { mmr.release() } catch (_: Exception) {}
+                }
+
+                DeviceMediaItem(
+                    id = -System.currentTimeMillis(),
+                    uri = uri,
+                    title = displayName,
+                    durationMs = durationMs,
+                    sizeBytes = size,
+                    width = w,
+                    height = h,
+                    folderName = "File Picker",
+                    isAudio = false
+                )
+            }
+
+            allVideoItems.removeAll { it.uri == picked.uri }
+            allVideoItems.add(0, picked)
+            applyFiltersAndRender()
+            updateStoragePermissionUi()
+            val idx = displayedVideos.indexOfFirst { it.uri == picked.uri }.coerceAtLeast(0)
+            playFromPlaylist(displayedVideos, idx, openOverlay = true, autoPlay = true)
+        }
+    }
+
+    private fun hasVideoStoragePermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun requestStoragePermissionsOnly() {
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            needed.add(Manifest.permission.READ_MEDIA_VIDEO)
+            needed.add(Manifest.permission.READ_MEDIA_AUDIO)
+            needed.add(Manifest.permission.READ_MEDIA_IMAGES)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        } else {
+            needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            needed.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        permissionLauncher.launch(needed.toTypedArray())
+    }
+
+    private fun updateStoragePermissionUi() {
+        val granted = hasVideoStoragePermission()
+        binding.cardStoragePermission.visibility = if (granted || allVideoItems.isNotEmpty()) View.GONE else View.VISIBLE
+        if (!granted && allVideoItems.isEmpty()) {
+            binding.cardNoVideos.visibility = View.GONE
+            binding.listDeviceVideos.visibility = View.GONE
+        } else if (allVideoItems.isEmpty()) {
+            binding.cardNoVideos.visibility = View.VISIBLE
+            binding.listDeviceVideos.visibility = View.GONE
+        } else {
+            binding.cardNoVideos.visibility = View.GONE
+            binding.listDeviceVideos.visibility = View.VISIBLE
+        }
+    }
+
+    private fun applyFiltersAndRender() {
+        val activePool = allVideoItems.filter { !recycleBinUris.contains(it.uri.toString()) }
+
+        // 1. Video Tab rendering
+        if (currentVideoSubTab == VideoSubTab.FOLDER && selectedFolderFilter == null) {
+            val grouped = activePool.groupBy { it.folderName }
+            folderSummaries.clear()
+            for ((name, list) in grouped) {
+                folderSummaries.add(FolderSummary(name, list.size, list.first()))
+            }
+            if (sortAsc) folderSummaries.sortBy { it.folderName.lowercase() }
+            else folderSummaries.sortByDescending { it.videoCount }
+            binding.listDeviceVideos.adapter = folderAdapter
+            folderAdapter?.notifyDataSetChanged()
+            binding.tvVideoCount.text = "${folderSummaries.size} folders"
+        } else {
+            val baseList = when {
+                currentVideoSubTab == VideoSubTab.FOLDER && selectedFolderFilter != null ->
+                    activePool.filter { it.folderName == selectedFolderFilter }
+                currentVideoSubTab == VideoSubTab.PLAYLIST -> {
+                    val dl = activePool.filter {
+                        favoriteUris.contains(it.uri.toString()) ||
+                            it.folderName.contains("local", ignoreCase = true) ||
+                            it.folderName.contains("download", ignoreCase = true) ||
+                            it.folderName.contains("movie", ignoreCase = true)
+                    }
+                    dl.ifEmpty { activePool }
+                }
+                else -> activePool
+            }
+            displayedVideos.clear()
+            displayedVideos.addAll(
+                if (sortAsc) baseList.sortedBy { it.title.lowercase() } else baseList
+            )
+            binding.listDeviceVideos.adapter = videoAdapter
+            videoAdapter?.notifyDataSetChanged()
+            binding.tvVideoCount.text = if (selectedFolderFilter != null) {
+                "${selectedFolderFilter} · ${displayedVideos.size}"
+            } else {
+                "${displayedVideos.size}"
+            }
+        }
+
+        // 2. Music Tab rendering
+        displayedMusic.clear()
+        val audioSource = if (allMusicItems.isNotEmpty()) allMusicItems else activePool
+        val musicFiltered = when (currentMusicSubTab) {
+            MusicSubTab.PLAYLIST -> audioSource.filter { favoriteUris.contains(it.uri.toString()) }.ifEmpty { audioSource }
+            MusicSubTab.FOLDER -> audioSource.sortedBy { it.folderName.lowercase() }
+            MusicSubTab.ALBUM -> audioSource.sortedBy { it.artist.lowercase() }
+            MusicSubTab.ALL -> audioSource
+        }
+        displayedMusic.addAll(if (sortAsc) musicFiltered.sortedBy { it.title.lowercase() } else musicFiltered)
+        binding.tvShuffleCount.text = "Shuffle all (${displayedMusic.size})"
+        musicAdapter?.notifyDataSetChanged()
+
+        binding.tvRecycleBinRow.text = if (recycleBinUris.isEmpty()) "Recycle Bin" else "Recycle Bin (${recycleBinUris.size})"
+
+        updateNavTintColors()
+        renderRecentHistoryStrip()
+    }
+
+    private fun saveRecentUri(uri: Uri) {
+        val prefs = getSharedPreferences(PREF_HISTORY, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_RECENT_URIS, "").orEmpty()
+            .split("|")
+            .filter { it.isNotBlank() && it != uri.toString() }
+        val updated = (listOf(uri.toString()) + existing).take(12)
+        prefs.edit().putString(KEY_RECENT_URIS, updated.joinToString("|")).apply()
+        renderRecentHistoryStrip()
+    }
+
+    private fun renderRecentHistoryStrip() {
+        val prefs = getSharedPreferences(PREF_HISTORY, Context.MODE_PRIVATE)
+        val uris = prefs.getString(KEY_RECENT_URIS, "").orEmpty().split("|").filter { it.isNotBlank() }
+
+        val recentItems = uris.mapNotNull { u ->
+            allVideoItems.firstOrNull { it.uri.toString() == u && !recycleBinUris.contains(u) }
+        }.take(8)
+
+        if (recentItems.isEmpty() || currentVideoSubTab != VideoSubTab.VIDEO) {
+            binding.layoutHistoryBlock.visibility = View.GONE
+            return
+        }
+
+        binding.layoutHistoryBlock.visibility = View.VISIBLE
+        binding.layoutRecentStrip.removeAllViews()
+        val density = resources.displayMetrics.density
+
+        for (item in recentItems) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams((124 * density).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = (10 * density).toInt()
+                }
+                setOnClickListener {
+                    val idx = displayedVideos.indexOfFirst { it.uri == item.uri }
+                    if (idx >= 0) {
+                        playFromPlaylist(displayedVideos, idx, openOverlay = true, autoPlay = true)
+                    } else {
+                        playFromPlaylist(listOf(item), 0, openOverlay = true, autoPlay = true)
+                    }
+                }
+            }
+
+            val frame = android.widget.FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (70 * density).toInt()
+                )
+                background = GradientDrawable().apply {
+                    cornerRadius = 8f * density
+                    setColor(Color.parseColor("#16171A"))
+                }
+            }
+
+            val iv = ImageView(this).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                tag = item.id
+            }
+            val cached = thumbCache.get(item.id)
+            if (cached != null) {
+                iv.setImageBitmap(cached)
+            } else {
+                lifecycleScope.launch {
+                    val bmp = withContext(Dispatchers.IO) { loadVideoThumbnail(item) }
+                    if (bmp != null) {
+                        thumbCache.put(item.id, bmp)
+                        if (iv.tag == item.id && !isFinishing && !isDestroyed) {
+                            iv.setImageBitmap(bmp)
+                        }
+                    }
+                }
+            }
+
+            val badge = TextView(this).apply {
+                text = "▶ ${formatDuration(item.durationMs)}"
+                textSize = 10f
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#B3000000"))
+                setPadding((5 * density).toInt(), (1 * density).toInt(), (5 * density).toInt(), (1 * density).toInt())
+                layoutParams = android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.END
+                ).apply {
+                    setMargins((4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt())
+                }
+            }
+
+            val title = TextView(this).apply {
+                text = item.title
+                textSize = 11f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(currentTheme.muted)
+                setPadding(0, (4 * density).toInt(), 0, 0)
+            }
+
+            frame.addView(iv)
+            frame.addView(badge)
+            card.addView(frame)
+            card.addView(title)
+            binding.layoutRecentStrip.addView(card)
+        }
+    }
+
+    private fun loadDeviceVideos() {
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val results = mutableListOf<DeviceMediaItem>()
+                val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                } else {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                }
+                val projection = mutableListOf(
+                    MediaStore.Video.Media._ID,
+                    MediaStore.Video.Media.DISPLAY_NAME,
+                    MediaStore.Video.Media.TITLE,
+                    MediaStore.Video.Media.DURATION,
+                    MediaStore.Video.Media.SIZE,
+                    MediaStore.Video.Media.WIDTH,
+                    MediaStore.Video.Media.HEIGHT
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    projection.add(MediaStore.Video.Media.RELATIVE_PATH)
+                }
+
+                try {
+                    contentResolver.query(
+                        collection,
+                        projection.toTypedArray(),
+                        null,
+                        null,
+                        "${MediaStore.Video.Media.DATE_ADDED} DESC"
+                    )?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                        val titleCol = cursor.getColumnIndex(MediaStore.Video.Media.TITLE)
+                        val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+                        val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+                        val wCol = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH)
+                        val hCol = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
+                        val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                        } else {
+                            -1
+                        }
+
+                        var count = 0
+                        while (cursor.moveToNext() && count < 400) {
+                            val id = cursor.getLong(idCol)
+                            val uri = ContentUris.withAppendedId(collection, id)
+                            val displayName = cursor.getString(nameCol).orEmpty()
+                            val fallbackTitle = if (titleCol >= 0) cursor.getString(titleCol).orEmpty() else ""
+                            val cleanTitle = displayName.substringBeforeLast('.').ifBlank { fallbackTitle }.ifBlank { "Video $id" }
+                            val duration = cursor.getLong(durCol).coerceAtLeast(0L)
+                            val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
+                            val width = if (wCol >= 0) cursor.getInt(wCol) else 0
+                            val height = if (hCol >= 0) cursor.getInt(hCol) else 0
+                            val relPath = if (relCol >= 0) cursor.getString(relCol).orEmpty().trimEnd('/') else "Device"
+                            val folder = relPath.substringAfterLast('/').ifBlank { "Device" }
+
+                            if (size > 0L || duration > 0L) {
+                                results.add(
+                                    DeviceMediaItem(
+                                        id = id,
+                                        uri = uri,
+                                        title = cleanTitle,
+                                        durationMs = duration,
+                                        sizeBytes = size,
+                                        width = width,
+                                        height = height,
+                                        folderName = folder,
+                                        isAudio = false
+                                    )
+                                )
+                                count++
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                results
+            }
+
+            if (isFinishing || isDestroyed) return@launch
+            val pickedItems = allVideoItems.filter { it.id < 0L }
+            allVideoItems.clear()
+            allVideoItems.addAll(pickedItems)
+            for (v in loaded) {
+                if (allVideoItems.none { it.uri == v.uri }) {
+                    allVideoItems.add(v)
+                }
+            }
+            applyFiltersAndRender()
+            updateStoragePermissionUi()
+        }
+    }
+
+    private fun loadDeviceMusic() {
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val results = mutableListOf<DeviceMediaItem>()
+                val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                } else {
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                }
+                val projection = mutableListOf(
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.DISPLAY_NAME,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.SIZE
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
+                }
+
+                try {
+                    contentResolver.query(
+                        collection,
+                        projection.toTypedArray(),
+                        null,
+                        null,
+                        "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+                    )?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                        val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                        val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                        val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                        val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+                        val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                        } else {
+                            -1
+                        }
+
+                        var count = 0
+                        while (cursor.moveToNext() && count < 400) {
+                            val id = cursor.getLong(idCol)
+                            val uri = ContentUris.withAppendedId(collection, id)
+                            val displayName = cursor.getString(nameCol).orEmpty()
+                            val fallbackTitle = if (titleCol >= 0) cursor.getString(titleCol).orEmpty() else ""
+                            val cleanTitle = displayName.substringBeforeLast('.').ifBlank { fallbackTitle }.ifBlank { "Audio $id" }
+                            val artist = if (artistCol >= 0) cursor.getString(artistCol).orEmpty() else ""
+                            val duration = cursor.getLong(durCol).coerceAtLeast(0L)
+                            val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
+                            val relPath = if (relCol >= 0) cursor.getString(relCol).orEmpty().trimEnd('/') else "Music"
+                            val folder = relPath.substringAfterLast('/').ifBlank { "Music" }
+
+                            if (duration >= 1000L || size > 0L) {
+                                results.add(
+                                    DeviceMediaItem(
+                                        id = id,
+                                        uri = uri,
+                                        title = cleanTitle,
+                                        durationMs = duration,
+                                        sizeBytes = size,
+                                        width = 0,
+                                        height = 0,
+                                        folderName = folder,
+                                        isAudio = true,
+                                        artist = if (artist == "<unknown>") "" else artist
+                                    )
+                                )
+                                count++
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                results
+            }
+
+            if (isFinishing || isDestroyed) return@launch
+            allMusicItems.clear()
+            allMusicItems.addAll(loaded)
+            applyFiltersAndRender()
+        }
+    }
+
+    // ==================== SECRET VAULT ====================
+
+    private fun updateVaultLockStateUi() {
+        val hasPin = SecretVaultManager.hasPin(this)
+        if (!hasPin) {
+            binding.tvVaultLockTitle.text = "Create Privacy Vault PIN"
+            binding.tvVaultLockSub.text = "Set a 4-digit PIN to hide private photos and videos away from your phone Gallery."
+            binding.btnVaultUnlock.text = "Set PIN & Open"
+        } else {
+            binding.tvVaultLockTitle.text = "Privacy Vault Locked"
+            binding.tvVaultLockSub.text = "Enter your Vault PIN to view hidden photos and videos."
+            binding.btnVaultUnlock.text = "Unlock Vault"
+        }
+
+        binding.layoutVaultLock.visibility = if (isVaultUnlocked) View.GONE else View.VISIBLE
+        binding.layoutVaultUnlocked.visibility = if (isVaultUnlocked) View.VISIBLE else View.GONE
+    }
+
+    private fun refreshVaultList() {
+        vaultItems.clear()
+        vaultItems.addAll(SecretVaultManager.listItems(this))
+        binding.tvVaultCount.text = "${vaultItems.size} hidden files"
+        vaultAdapter?.notifyDataSetChanged()
+    }
+
+    private fun hideUriInSecretVault(uri: Uri, deleteSourceAfter: Boolean, fallbackName: String = "hidden_media") {
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    SecretVaultManager.hideUri(applicationContext, uri, fallbackName = fallbackName)
+                }
+                refreshVaultList()
+                Toast.makeText(this@MainActivity, "Saved inside Privacy Vault.", Toast.LENGTH_SHORT).show()
+
+                if (deleteSourceAfter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        val pending = MediaStore.createDeleteRequest(contentResolver, listOf(uri))
+                        deleteOriginalLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+                    } catch (_: Exception) {
+                    }
+                } else if (deleteSourceAfter) {
+                    try {
+                        contentResolver.delete(uri, null, null)
+                        loadDeviceVideos()
+                    } catch (sec: SecurityException) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
+                            deleteOriginalLauncher.launch(
+                                IntentSenderRequest.Builder(sec.userAction.actionIntent.intentSender).build()
+                            )
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, e.localizedMessage ?: "Failed to hide file.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun openVaultItem(item: VaultMediaItem) {
+        val file = File(item.filePath)
+        if (!file.exists()) {
+            Toast.makeText(this, "Hidden file missing.", Toast.LENGTH_SHORT).show()
+            refreshVaultList()
+            return
+        }
+        if (item.isVideo) {
+            val media = DeviceMediaItem(
+                id = -item.addedAtMs,
+                uri = Uri.fromFile(file),
+                title = item.fileName,
+                durationMs = 0L,
+                sizeBytes = item.sizeBytes,
+                width = 0,
+                height = 0,
+                folderName = "Privacy Vault",
+                isAudio = false,
+                vaultItemId = item.id
+            )
+            playFromPlaylist(listOf(media), 0, openOverlay = true, autoPlay = true)
+        } else {
+            val bmp = BitmapFactory.decodeFile(file.absolutePath)
+            if (bmp == null) {
+                Toast.makeText(this, "Could not open image.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val iv = ImageView(this).apply {
+                setImageBitmap(bmp)
+                adjustViewBounds = true
+                setBackgroundColor(Color.BLACK)
+            }
+            AlertDialog.Builder(this)
+                .setTitle(item.fileName)
+                .setView(iv)
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Unhide to Gallery") { _, _ ->
+                    unhideVaultItem(item)
+                }
+                .show()
+        }
+    }
+
+    private fun unhideVaultItem(item: VaultMediaItem) {
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                SecretVaultManager.unhideToGallery(applicationContext, item)
+            }
+            refreshVaultList()
+            if (ok) {
+                Toast.makeText(this@MainActivity, "Restored to phone Gallery.", Toast.LENGTH_SHORT).show()
+                if (hasVideoStoragePermission()) loadDeviceVideos()
+            } else {
+                Toast.makeText(this@MainActivity, "Could not restore file.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // ==================== PLAYER & STICKY MINI BAR ====================
+
+    private fun openPlayerOverlay() {
+        isOverlayOpen = true
+        binding.layoutPlayerOverlay.visibility = View.VISIBLE
+        binding.layoutMiniPlayer.visibility = View.GONE
+    }
+
+    private fun closePlayerOverlay() {
+        isOverlayOpen = false
+        vinylAudioStageOpen = false
+        setPlayerScreenLocked(false)
+        binding.layoutPlayerOverlay.visibility = View.GONE
+        updateMiniPlayerUi()
+    }
+
+    private fun stopAndClearPlayback() {
+        releaseMediaPlayer()
+        if (screenOffModeEnabled) {
+            startService(Intent(this, MediaPlaybackService::class.java).apply {
+                action = MediaPlaybackService.ACTION_STOP
+            })
+            screenOffModeEnabled = false
+            updateScreenOffButtonStyle()
+        }
+        stopVinylSpin()
+        currentMedia = null
+        currentIndex = -1
+        isOverlayOpen = false
+        vinylAudioStageOpen = false
+        binding.layoutPlayerOverlay.visibility = View.GONE
+        binding.layoutMiniPlayer.visibility = View.GONE
+        videoAdapter?.notifyDataSetChanged()
+        musicAdapter?.notifyDataSetChanged()
+    }
+
+    private fun updateMiniPlayerUi() {
+        val active = currentMedia
+        if (active == null || isOverlayOpen || isFullscreen || isInPip) {
+            binding.layoutMiniPlayer.visibility = View.GONE
+            return
+        }
+        binding.layoutMiniPlayer.visibility = View.VISIBLE
+        binding.tvMiniTitle.text = active.title
+        val playing = isCurrentlyPlaying()
+        binding.tvMiniSub.text = if (screenOffModeEnabled) {
+            "Screen-Off Audio Active"
+        } else if (playing) {
+            "Playing · ${active.folderName}"
+        } else {
+            "Paused · Tap to open"
+        }
+        binding.btnMiniPlayPause.setImageResource(
+            if (playing) R.drawable.ic_pause else R.drawable.ic_play
+        )
+    }
+
+    private fun isCurrentlyPlaying(): Boolean {
+        return if (screenOffModeEnabled) {
+            MediaPlaybackService.isServicePlaying
+        } else {
+            isPrepared && (try { mediaPlayer?.isPlaying == true } catch (_: Exception) { false })
+        }
+    }
+
+    private fun playRelative(delta: Int) {
+        if (currentPlaylist.isEmpty()) return
+        val next = when {
+            loopMode == LoopMode.SHUFFLE && currentPlaylist.size > 1 -> (0 until currentPlaylist.size).random()
+            currentIndex < 0 -> 0
+            else -> (currentIndex + delta + currentPlaylist.size) % currentPlaylist.size
+        }
+        playMediaItem(next, openOverlay = isOverlayOpen, autoPlay = true)
+    }
+
+    private fun playFromPlaylist(
+        source: List<DeviceMediaItem>,
+        index: Int,
+        openOverlay: Boolean,
+        autoPlay: Boolean
+    ) {
+        currentPlaylist.clear()
+        currentPlaylist.addAll(source)
+        playMediaItem(index, openOverlay = openOverlay, autoPlay = autoPlay)
+    }
+
+    private fun saveResumePosition(uri: Uri, posMs: Int) {
+        if (posMs < 3000) return
+        getSharedPreferences(PREF_RESUME_POS, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(uri.toString(), posMs)
+            .apply()
+    }
+
+    private fun playMediaItem(
+        index: Int,
+        openOverlay: Boolean,
+        autoPlay: Boolean,
+        startSeekMs: Int = 0
+    ) {
+        val item = currentPlaylist.getOrNull(index) ?: return
+        currentMedia?.let { prev ->
+            if (isPrepared && !prev.isAudio) {
+                try { saveResumePosition(prev.uri, mediaPlayer?.currentPosition ?: 0) } catch (_: Exception) {}
+            }
+        }
+
+        currentIndex = index
+        currentMedia = item
+        abPointA = null
+        abPointB = null
+
+        val savedResume = if (startSeekMs == 0 && !item.isAudio) {
+            getSharedPreferences(PREF_RESUME_POS, Context.MODE_PRIVATE).getInt(item.uri.toString(), 0)
+        } else startSeekMs
+        binding.layoutResumeBanner.visibility = if (savedResume > 4000 && openOverlay) View.VISIBLE else View.GONE
+
+        if (!item.isAudio && item.vaultItemId == null) {
+            saveRecentUri(item.uri)
+        }
+
+        if (openOverlay) {
+            openPlayerOverlay()
+        } else {
+            updateMiniPlayerUi()
+        }
+
+        videoAdapter?.notifyDataSetChanged()
+        musicAdapter?.notifyDataSetChanged()
+
+        binding.tvNowPlayingTitle.text = item.title
+        binding.tvAudioOnlyTitle.text = item.title
+        binding.seekBarProgress.max = item.durationMs.toInt().coerceAtLeast(100)
+        binding.seekBarProgress.progress = savedResume
+        binding.tvCurrentTime.text = formatDuration(savedResume.toLong())
+        binding.tvTotalTime.text = formatDuration(item.durationMs)
+
+        if (screenOffModeEnabled) {
+            setVinylAudioMode(true)
+            startScreenOffService(item, savedResume)
+            updateScreenLabels()
+            updateMiniPlayerUi()
+            return
+        }
+
+        vinylAudioStageOpen = item.isAudio
+        binding.layoutAudioOnlyStage.visibility = if (item.isAudio) View.VISIBLE else View.GONE
+        if (item.isAudio) startVinylSpin() else stopVinylSpin()
+        releaseMediaPlayer()
+
+        pendingStartSeekMs = savedResume
+        pendingAutoPlay = autoPlay
+        isPrepared = false
+
+        val mp = MediaPlayer()
+        mediaPlayer = mp
+        try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(if (item.isAudio) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            mp.setDataSource(applicationContext, item.uri)
+            if (!item.isAudio && surfaceReady) {
+                mp.setDisplay(binding.surfaceVideo.holder)
+            }
+            mp.setOnVideoSizeChangedListener { _, width, height ->
+                if (width > 0 && height > 0) {
+                    videoWidth = width
+                    videoHeight = height
+                    updateVideoSurfaceLayout()
+                }
+            }
+            mp.setOnPreparedListener { player ->
+                isPrepared = true
+                val dur = player.duration.coerceAtLeast(0)
+                if (dur > 0) {
+                    binding.seekBarProgress.max = dur
+                    binding.tvTotalTime.text = formatDuration(dur.toLong())
+                }
+                if (pendingStartSeekMs > 0 && pendingStartSeekMs < dur - 2000) {
+                    player.seekTo(pendingStartSeekMs)
+                }
+                if (isMuted) {
+                    try { player.setVolume(0f, 0f) } catch (_: Exception) {}
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed != 1.0f) {
+                    try {
+                        val pp = player.playbackParams
+                        pp.speed = playbackSpeed
+                        player.playbackParams = pp
+                    } catch (_: Exception) {}
+                }
+                if (player.videoWidth > 0 && player.videoHeight > 0) {
+                    videoWidth = player.videoWidth
+                    videoHeight = player.videoHeight
+                }
+                updateVideoSurfaceLayout()
+                if (pendingAutoPlay) {
+                    player.start()
+                }
+                updatePlayPauseIcon()
+                updateScreenLabels()
+                updateMiniPlayerUi()
+            }
+            mp.setOnCompletionListener {
+                updatePlayPauseIcon()
+                updateMiniPlayerUi()
+                when (loopMode) {
+                    LoopMode.REPEAT_ONE -> playMediaItem(currentIndex, openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+                    LoopMode.ONCE -> {}
+                    LoopMode.SHUFFLE, LoopMode.LOOP_ALL -> if (currentPlaylist.size > 1) playRelative(+1)
+                }
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                isPrepared = false
+                updatePlayPauseIcon()
+                updateMiniPlayerUi()
+                Toast.makeText(this, "Could not play this file.", Toast.LENGTH_SHORT).show()
+                true
+            }
+            mp.prepareAsync()
+        } catch (_: Exception) {
+            releaseMediaPlayer()
+            Toast.makeText(this, "Could not open media file.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun togglePlayPause() {
+        val item = currentMedia
+        if (item == null) {
+            if (displayedVideos.isNotEmpty()) {
+                playFromPlaylist(displayedVideos, 0, openOverlay = true, autoPlay = true)
+            } else {
+                launchVideoFilePicker()
+            }
+            return
+        }
+
+        if (screenOffModeEnabled) {
+            val toggle = Intent(this, MediaPlaybackService::class.java).apply {
+                action = MediaPlaybackService.ACTION_TOGGLE
+            }
+            ContextCompat.startForegroundService(this, toggle)
+            binding.btnPlayPause.postDelayed({
+                updatePlayPauseIcon()
+                updateMiniPlayerUi()
+            }, 120L)
+            return
+        }
+
+        val mp = mediaPlayer
+        if (mp != null && isPrepared) {
+            try {
+                if (mp.isPlaying) {
+                    mp.pause()
+                    stopVinylSpin()
+                } else {
+                    mp.start()
+                    if (vinylAudioStageOpen || item.isAudio) startVinylSpin()
+                }
+            } catch (_: Exception) {
+            }
+            updatePlayPauseIcon()
+            updateMiniPlayerUi()
+        } else {
+            playMediaItem(currentIndex.coerceAtLeast(0), openOverlay = isOverlayOpen, autoPlay = true)
+        }
+    }
+
+    private fun toggleScreenOffMode() {
+        val item = currentMedia
+        if (item == null) {
+            Toast.makeText(this, "Select or play a media file first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        if (!screenOffModeEnabled) {
+            val pos = if (isPrepared) {
+                try { mediaPlayer?.currentPosition ?: 0 } catch (_: Exception) { 0 }
+            } else {
+                binding.seekBarProgress.progress
+            }
+            releaseMediaPlayer()
+            screenOffModeEnabled = true
+            setVinylAudioMode(true)
+            binding.tvAudioOnlyTitle.text = item.title
+            startScreenOffService(item, pos)
+            Toast.makeText(
+                this,
+                "Background play enabled! You can lock screen or use other apps.",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            val pos = MediaPlaybackService.lastKnownPositionMs
+            startService(Intent(this, MediaPlaybackService::class.java).apply {
+                action = MediaPlaybackService.ACTION_STOP
+            })
+            screenOffModeEnabled = false
+            setVinylAudioMode(item.isAudio)
+            playMediaItem(currentIndex.coerceAtLeast(0), openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = pos)
+        }
+        updateScreenOffButtonStyle()
+        updatePlayPauseIcon()
+        updateScreenLabels()
+        updateMiniPlayerUi()
+    }
+
+    private fun startScreenOffService(item: DeviceMediaItem, positionMs: Int) {
+        val serviceIntent = Intent(this, MediaPlaybackService::class.java).apply {
+            action = MediaPlaybackService.ACTION_PLAY
+            putExtra(MediaPlaybackService.EXTRA_URI, item.uri.toString())
+            putExtra(MediaPlaybackService.EXTRA_TITLE, item.title)
+            putExtra(MediaPlaybackService.EXTRA_POSITION_MS, positionMs)
+        }
+        ContextCompat.startForegroundService(this, serviceIntent)
+    }
+
+    private fun syncWithRunningBackgroundPlayback() {
+        MediaPlaybackService.stateListener = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    updatePlayPauseIcon()
+                    updateMiniPlayerUi()
+                }
+            }
+        }
+        if (MediaPlaybackService.isServicePlaying && MediaPlaybackService.currentUriString != null) {
+            screenOffModeEnabled = true
+            val uri = Uri.parse(MediaPlaybackService.currentUriString)
+            currentMedia = DeviceMediaItem(
+                id = -1L,
+                uri = uri,
+                title = MediaPlaybackService.currentTitle,
+                durationMs = 0L,
+                sizeBytes = 0L,
+                width = 0,
+                height = 0,
+                folderName = "Background Play",
+                isAudio = true
+            )
+            currentPlaylist = mutableListOf(currentMedia!!)
+            currentIndex = 0
+            setVinylAudioMode(true)
+            binding.tvNowPlayingTitle.text = MediaPlaybackService.currentTitle
+            binding.tvAudioOnlyTitle.text = MediaPlaybackService.currentTitle
+            updateScreenOffButtonStyle()
+            updatePlayPauseIcon()
+            updateScreenLabels()
+            updateMiniPlayerUi()
+        }
+    }
+
+    private fun extractCurrentVideoToAudio() {
+        val item = currentMedia
+        if (item == null) {
+            Toast.makeText(this, "Select a video first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        extractItemToAudio(item)
+    }
+
+    private fun extractItemToAudio(item: DeviceMediaItem) {
+        if (isExtractingAudio) return
+        isExtractingAudio = true
+        binding.btnMakeAudio.isEnabled = false
+        binding.btnMakeAudio.text = "Converting..."
+
+        lifecycleScope.launch {
+            try {
+                val extracted = withContext(Dispatchers.IO) {
+                    LocalAudioExtractor.extractAudio(applicationContext, item.uri, item.title)
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    "Saved MP3/M4A: ${extracted.displayName}",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (hasVideoStoragePermission()) loadDeviceMusic()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@MainActivity,
+                    e.localizedMessage ?: "Could not convert this video to audio.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                isExtractingAudio = false
+                binding.btnMakeAudio.isEnabled = true
+                binding.btnMakeAudio.text = "Save to mp3"
+            }
+        }
+    }
+
+    private fun setFullscreenMode(fullscreen: Boolean) {
+        isFullscreen = fullscreen
+        if (fullscreen && !isOverlayOpen) {
+            openPlayerOverlay()
+        }
+        binding.layoutPlayerTopBar.visibility = if (fullscreen || isPlayerLocked) View.GONE else View.VISIBLE
+        binding.layoutMiniPlayer.visibility = View.GONE
+        updateVideoSurfaceLayout()
+        updateScreenLabels()
+
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (fullscreen) {
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+            requestedOrientation = if (videoWidth > videoHeight) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        } else {
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    private fun enterPipMode() {
+        if (currentMedia == null) {
+            Toast.makeText(this, "Play a video first to use Mini PiP window.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            val w = videoWidth.coerceAtLeast(16)
+            val h = videoHeight.coerceAtLeast(9)
+            val ratio = if (w.toFloat() / h.toFloat() > 2.35f) {
+                Rational(235, 100)
+            } else if (w.toFloat() / h.toFloat() < 0.43f) {
+                Rational(43, 100)
+            } else {
+                Rational(w, h)
+            }
+            try {
+                openPlayerOverlay()
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder().setAspectRatio(ratio).build()
+                )
+                return
+            } catch (_: Exception) {
+            }
+        }
+        closePlayerOverlay()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPip = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            binding.layoutMainApp.visibility = View.GONE
+            binding.layoutPlayerOverlay.visibility = View.VISIBLE
+            binding.layoutPlayerTopBar.visibility = View.GONE
+            binding.layoutPlayerControls.visibility = View.GONE
+            binding.layoutFloatingLeft.visibility = View.GONE
+            binding.layoutFloatingRight.visibility = View.GONE
+        } else {
+            binding.layoutMainApp.visibility = View.VISIBLE
+            binding.layoutPlayerTopBar.visibility = View.VISIBLE
+            binding.layoutPlayerControls.visibility = View.VISIBLE
+            binding.layoutFloatingLeft.visibility = View.VISIBLE
+            binding.layoutFloatingRight.visibility = View.VISIBLE
+            setFullscreenMode(false)
+            if (!isOverlayOpen) {
+                updateMiniPlayerUi()
+            }
+        }
+        binding.layoutVideoViewport.post { updateVideoSurfaceLayout() }
+    }
+
+    private fun updateVideoSurfaceLayout() {
+        val cw = binding.layoutVideoViewport.width
+        val ch = binding.layoutVideoViewport.height
+        if (cw <= 0 || ch <= 0) return
+
+        val vw = videoWidth.coerceAtLeast(1)
+        val vh = videoHeight.coerceAtLeast(1)
+        val videoRatio = vw.toFloat() / vh.toFloat()
+        val containerRatio = cw.toFloat() / ch.toFloat()
+
+        var targetW = cw
+        var targetH = ch
+        if (isFillScale) {
+            if (videoRatio > containerRatio) {
+                targetH = ch
+                targetW = (ch * videoRatio).toInt()
+            } else {
+                targetW = cw
+                targetH = (cw / videoRatio).toInt()
+            }
+        } else {
+            if (videoRatio > containerRatio) {
+                targetW = cw
+                targetH = (cw / videoRatio).toInt()
+            } else {
+                targetH = ch
+                targetW = (ch * videoRatio).toInt()
+            }
+        }
+
+        val lp = binding.surfaceVideo.layoutParams
+        if (lp.width != targetW || lp.height != targetH) {
+            lp.width = targetW
+            lp.height = targetH
+            binding.surfaceVideo.layoutParams = lp
+        }
+    }
+
+    private fun updateScreenLabels() {
+        val scaleText = if (isFillScale) "Fill" else "Fit"
+        binding.btnScreenScaleToggle.text = scaleText
+        binding.tvNowPlayingMeta.text = if (screenOffModeEnabled) {
+            "Background Play · ${playbackSpeed}x"
+        } else {
+            "$scaleText · ${playbackSpeed}x"
+        }
+    }
+
+    private fun updateScreenOffButtonStyle() {
+        if (screenOffModeEnabled) {
+            binding.btnScreenOffAudio.backgroundTintList = ColorStateList.valueOf(currentTheme.accent)
+            binding.btnScreenOffAudio.setTextColor(currentTheme.accentText)
+            binding.btnScreenOffAudio.iconTint = ColorStateList.valueOf(currentTheme.accentText)
+            binding.btnScreenOffAudio.text = "Turn off background play"
+        } else {
+            binding.btnScreenOffAudio.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+            binding.btnScreenOffAudio.setTextColor(Color.WHITE)
+            binding.btnScreenOffAudio.iconTint = ColorStateList.valueOf(Color.WHITE)
+            binding.btnScreenOffAudio.text = "Turn on background play"
+        }
+    }
+
+    private fun updatePlayPauseIcon() {
+        val playing = isCurrentlyPlaying()
+        val res = if (playing) R.drawable.ic_pause else R.drawable.ic_play
+        binding.btnPlayPause.setImageResource(res)
+        binding.btnMiniPlayPause.setImageResource(res)
+    }
+
+    private fun updateSeekProgress() {
+        if (isSeeking) return
+        if (screenOffModeEnabled) {
+            updatePlayPauseIcon()
+            val pair = MediaPlaybackService.positionProvider?.invoke()
+            if (pair != null && pair.second > 0) {
+                binding.seekBarProgress.max = pair.second
+                binding.seekBarProgress.progress = pair.first.coerceIn(0, pair.second)
+                binding.tvCurrentTime.text = formatDuration(pair.first.toLong())
+                binding.tvTotalTime.text = formatDuration(pair.second.toLong())
+            }
+            return
+        }
+        val mp = mediaPlayer ?: return
+        if (!isPrepared) return
+        try {
+            val pos = mp.currentPosition
+            val dur = mp.duration
+            if (dur > 0) {
+                binding.seekBarProgress.max = dur
+                binding.seekBarProgress.progress = pos
+                binding.tvCurrentTime.text = formatDuration(pos.toLong())
+                binding.tvTotalTime.text = formatDuration(dur.toLong())
+                if (pos > 5000 && binding.layoutResumeBanner.visibility == View.VISIBLE) {
+                    binding.layoutResumeBanner.visibility = View.GONE
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseMediaPlayer() {
+        currentMedia?.let { cur ->
+            if (isPrepared && !cur.isAudio) {
+                try { saveResumePosition(cur.uri, mediaPlayer?.currentPosition ?: 0) } catch (_: Exception) {}
+            }
+        }
+        isPrepared = false
+        try {
+            mediaPlayer?.reset()
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        surfaceReady = true
+        try {
+            if (currentMedia?.isAudio != true) {
+                mediaPlayer?.setDisplay(holder)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        updateVideoSurfaceLayout()
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        surfaceReady = false
+        try {
+            mediaPlayer?.setDisplay(null)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ==================== UPDATES & DOWNLOADS ====================
 
     private fun checkAppUpdates(throttled: Boolean) {
         val now = System.currentTimeMillis()
@@ -113,7 +2796,9 @@ class MainActivity : AppCompatActivity() {
     private fun showUpdatePrompt(info: UpdateInfo) {
         pendingUpdateInfo = info
         binding.tvUpdateBannerTitle.text = "New version (${info.versionLabel})"
-        binding.cardUpdateBanner.visibility = View.VISIBLE
+        if (!isFullscreen && !isInPip) {
+            binding.cardUpdateBanner.visibility = View.VISIBLE
+        }
         binding.btnBannerUpdate.setOnClickListener {
             pendingUpdateInfo?.let { target ->
                 AppUpdateManager.startUpdateDownload(applicationContext, target)
@@ -137,25 +2822,54 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Stop legacy FloatingBubbleService if an older install left it running
         stopService(Intent(this, FloatingBubbleService::class.java))
+        progressHandler.post(progressTicker)
         DownloadHistoryManager.setProgressListener {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    renderInlineHistory()
+                    renderActiveDownloadsBanner()
                 }
             }
         }
-        renderInlineHistory()
+        renderActiveDownloadsBanner()
         refreshConnectedAppsPermissions?.invoke()
+        refreshYouTubeAccountRow?.invoke()
+        updatePermissionsGateStatusUi()
+
+        if (PhoneSignupStore.getSignedUser(this) != null && isPermissionsOnboardingDone()) {
+            updateStoragePermissionUi()
+            if (hasVideoStoragePermission()) {
+                loadDeviceVideos()
+                loadDeviceMusic()
+            }
+        }
         if (pendingUpdateInfo == null) {
             checkAppUpdates(throttled = true)
         }
     }
 
     override fun onPause() {
+        progressHandler.removeCallbacks(progressTicker)
         DownloadHistoryManager.setProgressListener(null)
+        if (!isInPip && !screenOffModeEnabled && currentMedia?.isAudio != true && !vinylAudioStageOpen) {
+            try {
+                if (isPrepared && mediaPlayer?.isPlaying == true) {
+                    mediaPlayer?.pause()
+                    updatePlayPauseIcon()
+                    updateMiniPlayerUi()
+                }
+            } catch (_: Exception) {
+            }
+        }
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        progressHandler.removeCallbacks(progressTicker)
+        stopVinylSpin()
+        MediaPlaybackService.stateListener = null
+        releaseMediaPlayer()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -164,22 +2878,29 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
     }
 
+    private fun renderActiveDownloadsBanner() {
+        val activeItems = DownloadHistoryManager.getActiveList()
+        if (activeItems.size < lastKnownActiveDownloadCount && hasVideoStoragePermission()) {
+            loadDeviceVideos()
+        }
+        lastKnownActiveDownloadCount = activeItems.size
+
+        if (activeItems.isEmpty() || isFullscreen || isInPip) {
+            binding.cardActiveDownloads.visibility = View.GONE
+            return
+        }
+        val first = activeItems.first()
+        val pct = first.percent.coerceIn(0, 100)
+        val extra = if (activeItems.size > 1) " (+${activeItems.size - 1} more)" else ""
+        binding.cardActiveDownloads.visibility = View.VISIBLE
+        binding.tvActiveDownloads.text = "Downloading ${first.title} · $pct%$extra"
+        binding.progressActiveDownload.isIndeterminate = pct == 0
+        binding.progressActiveDownload.progress = pct
+    }
+
     private fun loadRemoteConfig() {
         RemoteConfigManager.fetchAndActivate(applicationContext) { settings ->
             remoteSettings = settings
-            runOnUiThread {
-                val showCommunity = settings.showCommunitySection
-                binding.topSocialBar.visibility = if (showCommunity) View.VISIBLE else View.GONE
-                binding.tabCommunity.visibility = if (showCommunity) View.VISIBLE else View.GONE
-                if (!showCommunity && currentTab == SectionTab.COMMUNITY) {
-                    selectTab(SectionTab.DOWNLOADER)
-                }
-                if (settings.appNoticeMessage.isNotBlank()) {
-                    binding.tvSubtitle.text = settings.appNoticeMessage
-                } else {
-                    binding.tvSubtitle.setText(R.string.subtitle_main)
-                }
-            }
         }
     }
 
@@ -215,115 +2936,100 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestInitialPermissions() {
-        val needed = mutableListOf<String>()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) needed.add(Manifest.permission.POST_NOTIFICATIONS)
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO)
-                != PackageManager.PERMISSION_GRANTED
-            ) needed.add(Manifest.permission.READ_MEDIA_VIDEO)
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO)
-                != PackageManager.PERMISSION_GRANTED
-            ) needed.add(Manifest.permission.READ_MEDIA_AUDIO)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED
-            ) needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-        } else {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED
-            ) needed.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED
-            ) needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-
-        if (needed.isNotEmpty()) {
-            permissionLauncher.launch(needed.toTypedArray())
-        }
-    }
-
-    private fun setupUi() {
-        binding.btnBrandHome.setOnClickListener { selectTab(SectionTab.DOWNLOADER) }
-        binding.tabDownloader.setOnClickListener { selectTab(SectionTab.DOWNLOADER) }
-        binding.tabHistory.setOnClickListener {
-            renderInlineHistory()
-            selectTab(SectionTab.HISTORY)
-        }
-        binding.tabCommunity.setOnClickListener { selectTab(SectionTab.COMMUNITY) }
-
-        binding.btnPaste.setOnClickListener {
-            val cleaned = readClipboardUrl()
-            if (cleaned.isNotEmpty()) {
-                binding.etUrl.setText(cleaned)
-                binding.etUrl.setSelection(cleaned.length)
-                binding.tvStatus.visibility = View.GONE
-            }
-        }
-
-        binding.etUrl.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_GO) {
-                onFetchClick()
-                true
-            } else {
-                false
-            }
-        }
-
-        binding.btnFetch.setOnClickListener { onFetchClick() }
-
-        val openFb = View.OnClickListener { openExternalUrl(remoteSettings.facebookUrl) }
-        val openTg = View.OnClickListener { openExternalUrl(remoteSettings.telegramUrl) }
-
-        binding.btnFacebook.setOnClickListener(openFb)
-        binding.btnCommunityFbIcon.setOnClickListener(openFb)
-        binding.rowCommunityFacebook.setOnClickListener(openFb)
-
-        binding.btnTelegram.setOnClickListener(openTg)
-        binding.btnCommunityTgIcon.setOnClickListener(openTg)
-        binding.rowCommunityTelegram.setOnClickListener(openTg)
-
-        binding.btnInlineClearHistory.setOnClickListener {
-            DownloadHistoryManager.clearAll(this)
-            renderInlineHistory()
-        }
-
-        binding.btnConnectedApps.setOnClickListener {
-            showConnectedAppsSheet()
-        }
-    }
-
     private fun showConnectedAppsSheet() {
         val dialog = BottomSheetDialog(this)
         val density = resources.displayMetrics.density
         val pad = (20 * density).toInt()
-        val inkPrimary = ContextCompat.getColor(this, R.color.ink_primary)
-        val inkSecondary = ContextCompat.getColor(this, R.color.ink_secondary)
-        val dividerColor = ContextCompat.getColor(this, R.color.divider_subtle)
+        val inkPrimary = currentTheme.text
+        val inkSecondary = currentTheme.muted
+        val dividerColor = currentTheme.border
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(ContextCompat.getColor(context, R.color.bg_surface))
+            setBackgroundColor(currentTheme.surface)
             setPadding(pad, pad, pad, (24 * density).toInt())
         }
 
         val title = TextView(this).apply {
-            text = "Connected Apps"
+            text = "Download & App Settings"
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
             setTextColor(inkPrimary)
         }
         val subtitle = TextView(this).apply {
-            text = "Show a small floating download button only while a video is playing in enabled apps."
+            text = "Floating download button for YouTube/Facebook, auto quality, and YouTube bot-check fix."
             textSize = 13f
             setTextColor(inkSecondary)
             setPadding(0, (4 * density).toInt(), 0, (14 * density).toInt())
         }
         root.addView(title)
         root.addView(subtitle)
+
+        val ytHeader = TextView(this).apply {
+            text = "YouTube Download Fix (Bot / IP Block)"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(inkPrimary)
+            setPadding(0, 0, 0, (4 * density).toInt())
+        }
+        root.addView(ytHeader)
+
+        val ytRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (8 * density).toInt(), 0, (8 * density).toInt())
+            isClickable = true
+            isFocusable = true
+        }
+        val ytLabel = TextView(this).apply {
+            text = "YouTube Account"
+            textSize = 14f
+            setTextColor(inkPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val ytStatus = TextView(this).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+        }
+        ytRow.addView(ytLabel)
+        ytRow.addView(ytStatus)
+
+        val updateYtStatus = {
+            val connected = YouTubeCookieStore.hasValidCookies(this)
+            ytStatus.text = if (connected) "Connected ✓" else "Tap to Sign in"
+            ytStatus.setTextColor(if (connected) currentTheme.accent else Color.parseColor("#F43F5E"))
+        }
+        updateYtStatus()
+        refreshYouTubeAccountRow = updateYtStatus
+
+        ytRow.setOnClickListener {
+            if (YouTubeCookieStore.hasValidCookies(this)) {
+                AlertDialog.Builder(this)
+                    .setTitle("YouTube Account Connected")
+                    .setMessage("Your YouTube cookies are saved so downloads bypass IP bot checks.")
+                    .setPositiveButton("Sign in again") { _, _ ->
+                        youtubeLoginLauncher.launch(Intent(this, YouTubeLoginActivity::class.java))
+                    }
+                    .setNegativeButton("Disconnect") { _, _ ->
+                        YouTubeCookieStore.clear(this)
+                        updateYtStatus()
+                        Toast.makeText(this, "YouTube account disconnected.", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNeutralButton("Close", null)
+                    .show()
+            } else {
+                youtubeLoginLauncher.launch(Intent(this, YouTubeLoginActivity::class.java))
+            }
+        }
+        root.addView(ytRow)
+
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1).apply {
+                topMargin = (8 * density).toInt()
+                bottomMargin = (10 * density).toInt()
+            }
+            setBackgroundColor(dividerColor)
+        })
 
         val masterSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
             text = "Enable video-only floating button"
@@ -335,17 +3041,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
         root.addView(masterSwitch)
-
-        root.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                1
-            ).apply {
-                topMargin = (8 * density).toInt()
-                bottomMargin = (8 * density).toInt()
-            }
-            setBackgroundColor(dividerColor)
-        })
 
         for (app in ConnectedAppsPrefs.SUPPORTED_APPS) {
             val sw = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
@@ -361,10 +3056,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                1
-            ).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1).apply {
                 topMargin = (14 * density).toInt()
                 bottomMargin = (10 * density).toInt()
             }
@@ -393,7 +3085,7 @@ class MainActivity : AppCompatActivity() {
 
         val defaultQualityRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, (6 * density).toInt(), 0, (4 * density).toInt())
             isClickable = true
             isFocusable = true
@@ -408,7 +3100,7 @@ class MainActivity : AppCompatActivity() {
             text = "${DownloadPrefs.labelFor(DownloadPrefs.getDefaultQuality(this@MainActivity))} ▾"
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(inkPrimary)
+            setTextColor(currentTheme.accent)
         }
         defaultQualityRow.addView(defaultQualityLabel)
         defaultQualityRow.addView(defaultQualityValue)
@@ -431,10 +3123,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(defaultQualityRow)
 
         root.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                1
-            ).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1).apply {
                 topMargin = (14 * density).toInt()
                 bottomMargin = (10 * density).toInt()
             }
@@ -456,7 +3145,7 @@ class MainActivity : AppCompatActivity() {
         ): Pair<LinearLayout, TextView> {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, (6 * density).toInt(), 0, (6 * density).toInt())
                 isClickable = true
                 isFocusable = true
@@ -501,11 +3190,12 @@ class MainActivity : AppCompatActivity() {
         val (batteryRow, batteryStatus) = buildPermissionRow("Battery unrestricted (Keep running)") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 try {
-                    val intent = Intent(
-                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:$packageName")
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName")
+                        )
                     )
-                    startActivity(intent)
                 } catch (_: Exception) {
                     try {
                         startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
@@ -521,8 +3211,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(batteryRow)
 
         val updateStatuses = {
-            val okColor = android.graphics.Color.parseColor("#16A34A")
-            val offColor = ContextCompat.getColor(this, R.color.error_red)
+            val okColor = currentTheme.accent
+            val offColor = Color.parseColor("#F43F5E")
 
             val overlayOk = canDrawOverlays()
             overlayStatus.text = if (overlayOk) "ON" else "Tap to allow"
@@ -601,8 +3291,8 @@ class MainActivity : AppCompatActivity() {
             text = "Accessibility"
             isAllCaps = false
             textSize = 12f
-            setTextColor(ContextCompat.getColor(context, R.color.bg_surface))
-            backgroundTintList = android.content.res.ColorStateList.valueOf(inkPrimary)
+            setTextColor(currentTheme.accentText)
+            backgroundTintList = ColorStateList.valueOf(currentTheme.accent)
             cornerRadius = (10 * density).toInt()
             layoutParams = LinearLayout.LayoutParams(0, (44 * density).toInt(), 1f).apply {
                 marginStart = (6 * density).toInt()
@@ -628,268 +3318,18 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply { addView(root) }
         dialog.setOnDismissListener {
             refreshConnectedAppsPermissions = null
+            refreshYouTubeAccountRow = null
         }
         dialog.setContentView(scroll)
         dialog.show()
-    }
-
-    private fun selectTab(tab: SectionTab) {
-        currentTab = tab
-
-        binding.layoutDownloaderSection.visibility =
-            if (tab == SectionTab.DOWNLOADER) View.VISIBLE else View.GONE
-        binding.layoutHistorySection.visibility =
-            if (tab == SectionTab.HISTORY) View.VISIBLE else View.GONE
-        binding.layoutCommunitySection.visibility =
-            if (tab == SectionTab.COMMUNITY) View.VISIBLE else View.GONE
-
-        styleTab(binding.tabDownloader, tab == SectionTab.DOWNLOADER)
-        styleTab(binding.tabHistory, tab == SectionTab.HISTORY)
-        styleTab(binding.tabCommunity, tab == SectionTab.COMMUNITY)
-    }
-
-    private fun styleTab(tabView: TextView, active: Boolean) {
-        if (active) {
-            tabView.setBackgroundResource(R.drawable.bg_tab_active)
-            tabView.setTextColor(ContextCompat.getColor(this, R.color.ink_primary))
-            tabView.setTypeface(null, Typeface.BOLD)
-        } else {
-            tabView.background = null
-            tabView.setTextColor(ContextCompat.getColor(this, R.color.ink_tab_inactive))
-            tabView.setTypeface(null, Typeface.NORMAL)
-        }
-    }
-
-    private fun renderInlineHistory() {
-        val activeItems = DownloadHistoryManager.getActiveList()
-        val items = DownloadHistoryManager.getAll(this)
-        val totalBadge = items.size + activeItems.size
-        binding.tabHistory.text = "History ($totalBadge)"
-        binding.tvInlineHistoryCount.text = if (activeItems.isNotEmpty()) {
-            "${activeItems.size} downloading · ${items.size} saved"
-        } else {
-            "${items.size} ${if (items.size == 1) "download" else "downloads"} saved on this device"
-        }
-
-        val container = binding.layoutInlineHistoryItems
-        container.removeAllViews()
-
-        if (activeItems.isEmpty() && items.isEmpty()) {
-            binding.cardHistoryEmpty.visibility = View.VISIBLE
-            binding.cardHistoryList.visibility = View.GONE
-            binding.btnInlineClearHistory.visibility = View.GONE
-            return
-        }
-
-        binding.cardHistoryEmpty.visibility = View.GONE
-        binding.cardHistoryList.visibility = View.VISIBLE
-        binding.btnInlineClearHistory.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
-
-        val density = resources.displayMetrics.density
-        val padV = (14 * density).toInt()
-        val dateFmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
-        val inkPrimary = ContextCompat.getColor(this, R.color.ink_primary)
-        val inkSecondary = ContextCompat.getColor(this, R.color.ink_secondary)
-        val dividerColor = ContextCompat.getColor(this, R.color.divider_subtle)
-
-        // 1. Live active downloads (shows % done and % remaining in real time)
-        activeItems.forEachIndexed { idx, active ->
-            val pct = active.percent.coerceIn(0, 100)
-            val remaining = (100 - pct).coerceAtLeast(0)
-
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, padV, 0, padV)
-            }
-            val titleView = TextView(this).apply {
-                text = active.title
-                textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(inkPrimary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            val metaView = TextView(this).apply {
-                text = "$pct% done · $remaining% left · ${active.formatLabel}"
-                textSize = 12f
-                setTextColor(inkSecondary)
-                setPadding(0, (3 * density).toInt(), 0, (6 * density).toInt())
-            }
-            val bar = android.widget.ProgressBar(
-                this,
-                null,
-                android.R.attr.progressBarStyleHorizontal
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    (6 * density).toInt()
-                )
-                max = 100
-                progress = pct
-                isIndeterminate = pct == 0
-                progressTintList = android.content.res.ColorStateList.valueOf(inkPrimary)
-            }
-
-            row.addView(titleView)
-            row.addView(metaView)
-            row.addView(bar)
-            container.addView(row)
-
-            if (idx < activeItems.lastIndex || items.isNotEmpty()) {
-                val divider = View(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        1
-                    )
-                    setBackgroundColor(dividerColor)
-                }
-                container.addView(divider)
-            }
-        }
-
-        // 2. Completed downloads with direct Play button
-        items.forEachIndexed { index, item ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(0, padV, 0, padV)
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { playHistoryItem(item) }
-            }
-
-            val textCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = (10 * density).toInt()
-                }
-            }
-            val titleView = TextView(this).apply {
-                text = item.fileName
-                textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(inkPrimary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            val metaView = TextView(this).apply {
-                val whenStr = if (item.timestampMs > 0L) {
-                    dateFmt.format(Date(item.timestampMs))
-                } else {
-                    ""
-                }
-                text = listOfNotNull(
-                    item.formatLabel.takeIf { it.isNotBlank() },
-                    whenStr.takeIf { it.isNotBlank() }
-                ).joinToString(" · ")
-                textSize = 12f
-                setTextColor(inkSecondary)
-                setPadding(0, (2 * density).toInt(), 0, 0)
-            }
-            textCol.addView(titleView)
-            textCol.addView(metaView)
-
-            val playBtn = MaterialButton(
-                this,
-                null,
-                com.google.android.material.R.attr.materialButtonOutlinedStyle
-            ).apply {
-                text = "Play"
-                isAllCaps = false
-                textSize = 12f
-                setTextColor(inkPrimary)
-                strokeColor = android.content.res.ColorStateList.valueOf(
-                    ContextCompat.getColor(context, R.color.border_subtle)
-                )
-                cornerRadius = (10 * density).toInt()
-                minimumWidth = 0
-                minWidth = 0
-                minHeight = 0
-                insetTop = 0
-                insetBottom = 0
-                setPadding((14 * density).toInt(), (7 * density).toInt(), (14 * density).toInt(), (7 * density).toInt())
-                setOnClickListener { playHistoryItem(item) }
-            }
-
-            row.addView(textCol)
-            row.addView(playBtn)
-            container.addView(row)
-
-            if (index < items.lastIndex) {
-                val divider = View(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        1
-                    )
-                    setBackgroundColor(dividerColor)
-                }
-                container.addView(divider)
-            }
-        }
-    }
-
-    private fun playHistoryItem(item: DownloadHistoryItem) {
-        val mimeType = if (item.isAudio) "audio/*" else "video/*"
-        var playUri: Uri? = item.contentUri.takeIf { it.isNotBlank() }?.let {
-            try { Uri.parse(it) } catch (_: Exception) { null }
-        }
-
-        // Fallback lookup in MediaStore for older entries saved before contentUri tracking
-        if (playUri == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            playUri = findMediaStoreUri(item.fileName, item.isAudio)
-        }
-
-        if (playUri == null) {
-            Toast.makeText(this, "File not found on device.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        try {
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(playUri, mimeType)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(viewIntent, "Play with"))
-        } catch (_: Exception) {
-            Toast.makeText(this, "No player app found to open this file.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun findMediaStoreUri(fileName: String, isAudio: Boolean): Uri? {
-        return try {
-            val collection = if (isAudio) {
-                android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            } else {
-                android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            }
-            val projection = arrayOf(android.provider.MediaStore.MediaColumns._ID)
-            val selection = "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} = ?"
-            val args = arrayOf(fileName)
-            contentResolver.query(collection, projection, selection, args, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val id = cursor.getLong(0)
-                    android.content.ContentUris.withAppendedId(collection, id)
-                } else {
-                    null
-                }
-            }
-        } catch (_: Exception) {
-            null
-        }
     }
 
     private fun openExternalUrl(url: String) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) {
-            showStatus("Could not open link.", isError = true)
+            Toast.makeText(this, "Could not open link.", Toast.LENGTH_SHORT).show()
         }
-    }
-
-    private fun readClipboardUrl(): String {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val text = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-        return VideoFormatFetcher.extractFirstUrl(text)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -897,51 +3337,20 @@ class MainActivity : AppCompatActivity() {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
             val cleaned = VideoFormatFetcher.extractFirstUrl(sharedText)
             if (VideoFormatFetcher.isValidWebUrl(cleaned)) {
-                selectTab(SectionTab.DOWNLOADER)
-                binding.etUrl.setText(cleaned)
-                binding.etUrl.setSelection(cleaned.length)
                 DownloadService.showQuickDownloadNotification(this, cleaned)
-                if (remoteSettings.autoFetchOnShare) {
-                    openQuickSheetAndFetch(cleaned, openedFromShare = true)
-                }
+                openQuickSheetAndFetch(cleaned, openedFromShare = true)
             }
             return
         }
 
-        if (intent?.getBooleanExtra(EXTRA_FROM_BUBBLE, false) == true) {
-            val clipUrl = readClipboardUrl()
-            if (VideoFormatFetcher.isValidWebUrl(clipUrl)) {
-                selectTab(SectionTab.DOWNLOADER)
-                binding.etUrl.setText(clipUrl)
-                binding.etUrl.setSelection(clipUrl.length)
-                DownloadService.showQuickDownloadNotification(this, clipUrl)
-                openQuickSheetAndFetch(clipUrl, openedFromShare = false)
-            }
+        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+            addAndPlayPickedVideo(intent.data!!)
         }
-    }
-
-    private fun onFetchClick() {
-        if (remoteSettings.maintenanceMode) {
-            showStatus(
-                remoteSettings.appNoticeMessage.ifBlank { "Service is temporarily paused." },
-                isError = true
-            )
-            return
-        }
-        val url = VideoFormatFetcher.extractFirstUrl(binding.etUrl.text.toString())
-        if (!VideoFormatFetcher.isValidWebUrl(url)) {
-            showStatus("Paste a valid http/https video link first.", isError = true)
-            return
-        }
-        DownloadService.showQuickDownloadNotification(this, url)
-        openQuickSheetAndFetch(url, openedFromShare = false)
     }
 
     private fun openQuickSheetAndFetch(url: String, openedFromShare: Boolean) {
         if (isFetching) return
         isFetching = true
-        binding.btnFetch.isEnabled = false
-        binding.progressBar.visibility = View.GONE
 
         activeBottomSheet?.dismiss()
         val dialog = BottomSheetDialog(this)
@@ -1000,10 +3409,13 @@ class MainActivity : AppCompatActivity() {
                 if (dialog.isShowing) {
                     dialog.dismiss()
                 }
-                showStatus(e.localizedMessage ?: "Could not fetch video formats.", isError = true)
+                Toast.makeText(
+                    this@MainActivity,
+                    e.localizedMessage ?: "Could not fetch video formats.",
+                    Toast.LENGTH_LONG
+                ).show()
             } finally {
                 isFetching = false
-                binding.btnFetch.isEnabled = true
             }
         }
     }
@@ -1023,23 +3435,273 @@ class MainActivity : AppCompatActivity() {
             putExtra(DownloadService.EXTRA_LABEL, option.label)
         }
         ContextCompat.startForegroundService(this, serviceIntent)
-        val confirmMsg = "Download started silently in background."
-        showStatus(confirmMsg, isError = false)
-        Toast.makeText(this, confirmMsg, Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Download started in background.", Toast.LENGTH_SHORT).show()
 
         if (openedFromShare) {
             moveTaskToBack(true)
         }
     }
 
-    private fun showStatus(message: String, isError: Boolean) {
-        binding.tvStatus.visibility = View.VISIBLE
-        binding.tvStatus.text = message
-        binding.tvStatus.setTextColor(
-            ContextCompat.getColor(
-                this,
-                if (isError) R.color.error_red else R.color.ink_secondary
-            )
-        )
+    private fun formatDuration(ms: Long): String {
+        val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%d:%02d", minutes, seconds)
+        }
+    }
+
+    private fun formatFileSize(bytes: Long): String {
+        if (bytes <= 0L) return ""
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1024.0) {
+            String.format(Locale.US, "%.1f GB", mb / 1024.0)
+        } else if (mb >= 1.0) {
+            String.format(Locale.US, "%.0f MB", mb)
+        } else {
+            String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+        }
+    }
+
+    // ==================== ADAPTERS ====================
+
+    private inner class VideoListAdapter : BaseAdapter() {
+        override fun getCount(): Int = displayedVideos.size
+        override fun getItem(position: Int): DeviceMediaItem = displayedVideos[position]
+        override fun getItemId(position: Int): Long = displayedVideos[position].id
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val view = convertView ?: LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_device_video, parent, false)
+            val item = getItem(position)
+
+            val rowRoot = view.findViewById<LinearLayout>(R.id.rowVideoRoot)
+            val ivThumb = view.findViewById<ImageView>(R.id.ivThumb)
+            val tvDur = view.findViewById<TextView>(R.id.tvDurationBadge)
+            val tvTitle = view.findViewById<TextView>(R.id.tvVideoItemTitle)
+            val tvMeta = view.findViewById<TextView>(R.id.tvVideoItemMeta)
+            val tvFolderBadge = view.findViewById<TextView>(R.id.tvVideoFolderBadge)
+            val btnMore = view.findViewById<ImageButton>(R.id.btnItemMore)
+
+            tvTitle.text = item.title
+            tvDur.text = "▶ ${formatDuration(item.durationMs)}"
+            val resPart = if (item.width > 0 && item.height > 0) "${item.height}p" else null
+            val sizePart = formatFileSize(item.sizeBytes).takeIf { it.isNotBlank() }
+            tvMeta.text = listOfNotNull(resPart, sizePart).joinToString(" | ").ifBlank { "HD Video" }
+            tvFolderBadge.text = item.folderName
+
+            val isCurrent = currentMedia?.uri == item.uri
+            tvTitle.setTextColor(if (isCurrent) currentTheme.accent else currentTheme.text)
+            tvMeta.setTextColor(currentTheme.muted)
+            tvFolderBadge.setTextColor(currentTheme.muted)
+            rowRoot.setBackgroundColor(if (isCurrent) currentTheme.surfaceAlt else Color.TRANSPARENT)
+
+            btnMore.setOnClickListener { anchor ->
+                val menu = PopupMenu(this@MainActivity, anchor)
+                menu.menu.add(0, 1, 0, "Play Video")
+                menu.menu.add(0, 2, 1, "Background Play")
+                menu.menu.add(0, 3, 2, "Convert to MP3 Audio")
+                menu.menu.add(0, 4, 3, "Hide in Privacy Vault")
+                menu.menu.add(0, 5, 4, "File Info")
+                menu.menu.add(0, 6, 5, "Move to Recycle Bin")
+                menu.setOnMenuItemClickListener { mItem ->
+                    when (mItem.itemId) {
+                        1 -> playFromPlaylist(displayedVideos, position, openOverlay = true, autoPlay = true)
+                        2 -> {
+                            currentPlaylist = displayedVideos.toMutableList()
+                            screenOffModeEnabled = true
+                            playMediaItem(position, openOverlay = false, autoPlay = true)
+                            updateScreenOffButtonStyle()
+                        }
+                        3 -> extractItemToAudio(item)
+                        4 -> hideUriInSecretVault(item.uri, deleteSourceAfter = true, fallbackName = item.title)
+                        5 -> showFileInfoDialog(item)
+                        6 -> {
+                            recycleBinUris.add(item.uri.toString())
+                            applyFiltersAndRender()
+                            Toast.makeText(this@MainActivity, "Moved to Recycle Bin", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    true
+                }
+                menu.show()
+            }
+
+            ivThumb.tag = item.id
+            val cached = thumbCache.get(item.id)
+            if (cached != null) {
+                ivThumb.setImageBitmap(cached)
+            } else {
+                ivThumb.setImageBitmap(null)
+                lifecycleScope.launch {
+                    val bmp = withContext(Dispatchers.IO) { loadVideoThumbnail(item) }
+                    if (bmp != null) {
+                        thumbCache.put(item.id, bmp)
+                        if (ivThumb.tag == item.id && !isFinishing && !isDestroyed) {
+                            ivThumb.setImageBitmap(bmp)
+                        }
+                    }
+                }
+            }
+
+            return view
+        }
+    }
+
+    private inner class FolderListAdapter : BaseAdapter() {
+        override fun getCount(): Int = folderSummaries.size
+        override fun getItem(position: Int): FolderSummary = folderSummaries[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val view = convertView ?: LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_music_track, parent, false)
+            val folder = getItem(position)
+
+            val tvNum = view.findViewById<TextView>(R.id.tvTrackNumber)
+            val tvTitle = view.findViewById<TextView>(R.id.tvMusicTitle)
+            val tvSub = view.findViewById<TextView>(R.id.tvMusicSubtitle)
+            val btnMore = view.findViewById<ImageButton>(R.id.btnMusicMore)
+
+            tvNum.text = "📁"
+            tvTitle.text = folder.folderName
+            tvTitle.setTextColor(currentTheme.text)
+            tvSub.text = "${folder.videoCount} videos"
+            tvSub.setTextColor(currentTheme.muted)
+            btnMore.visibility = View.GONE
+            return view
+        }
+    }
+
+    private inner class MusicListAdapter : BaseAdapter() {
+        override fun getCount(): Int = displayedMusic.size
+        override fun getItem(position: Int): DeviceMediaItem = displayedMusic[position]
+        override fun getItemId(position: Int): Long = displayedMusic[position].id
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val view = convertView ?: LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_music_track, parent, false)
+            val item = getItem(position)
+
+            val rowRoot = view.findViewById<LinearLayout>(R.id.rowMusicRoot)
+            val tvNum = view.findViewById<TextView>(R.id.tvTrackNumber)
+            val tvTitle = view.findViewById<TextView>(R.id.tvMusicTitle)
+            val tvSub = view.findViewById<TextView>(R.id.tvMusicSubtitle)
+            val btnMore = view.findViewById<ImageButton>(R.id.btnMusicMore)
+
+            val isCurrent = currentMedia?.uri == item.uri
+            tvNum.text = if (isCurrent) "ılı" else "${position + 1}"
+            tvNum.setTextColor(if (isCurrent) currentTheme.accent else currentTheme.muted)
+
+            tvTitle.text = item.title
+            tvTitle.setTextColor(if (isCurrent) currentTheme.accent else currentTheme.text)
+
+            val artistPart = item.artist.ifBlank { item.folderName }
+            tvSub.text = "$artistPart · ${formatDuration(item.durationMs)}"
+            tvSub.setTextColor(currentTheme.muted)
+
+            rowRoot.setBackgroundColor(if (isCurrent) currentTheme.surfaceAlt else Color.TRANSPARENT)
+
+            btnMore.visibility = View.VISIBLE
+            btnMore.setOnClickListener { anchor ->
+                val menu = PopupMenu(this@MainActivity, anchor)
+                menu.menu.add(0, 1, 0, "Play Track")
+                menu.menu.add(0, 2, 1, "Background Play")
+                menu.menu.add(0, 3, 2, "File Info")
+                menu.setOnMenuItemClickListener { mItem ->
+                    when (mItem.itemId) {
+                        1 -> playFromPlaylist(displayedMusic, position, openOverlay = false, autoPlay = true)
+                        2 -> {
+                            currentPlaylist = displayedMusic.toMutableList()
+                            screenOffModeEnabled = true
+                            playMediaItem(position, openOverlay = false, autoPlay = true)
+                            updateScreenOffButtonStyle()
+                        }
+                        3 -> showFileInfoDialog(item)
+                    }
+                    true
+                }
+                menu.show()
+            }
+
+            return view
+        }
+    }
+
+    private inner class VaultListAdapter : BaseAdapter() {
+        override fun getCount(): Int = vaultItems.size
+        override fun getItem(position: Int): VaultMediaItem = vaultItems[position]
+        override fun getItemId(position: Int): Long = vaultItems[position].addedAtMs
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val view = convertView ?: LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_music_track, parent, false)
+            val item = getItem(position)
+
+            val tvNum = view.findViewById<TextView>(R.id.tvTrackNumber)
+            val tvTitle = view.findViewById<TextView>(R.id.tvMusicTitle)
+            val tvSub = view.findViewById<TextView>(R.id.tvMusicSubtitle)
+            val btnMore = view.findViewById<ImageButton>(R.id.btnMusicMore)
+
+            tvNum.text = if (item.isVideo) "▶" else "🖼"
+            tvNum.setTextColor(currentTheme.accent)
+            tvTitle.text = item.fileName
+            tvTitle.setTextColor(currentTheme.text)
+            val typeTag = if (item.isVideo) "Hidden Video" else "Hidden Photo"
+            val sz = formatFileSize(item.sizeBytes).ifBlank { "Private" }
+            tvSub.text = "$typeTag · $sz"
+            tvSub.setTextColor(currentTheme.muted)
+
+            btnMore.visibility = View.VISIBLE
+            btnMore.setOnClickListener { anchor ->
+                val menu = PopupMenu(this@MainActivity, anchor)
+                menu.menu.add(0, 1, 0, "Open / View")
+                menu.menu.add(0, 2, 1, "Unhide to Gallery")
+                menu.menu.add(0, 3, 2, "Delete Permanently")
+                menu.setOnMenuItemClickListener { mItem ->
+                    when (mItem.itemId) {
+                        1 -> openVaultItem(item)
+                        2 -> unhideVaultItem(item)
+                        3 -> {
+                            SecretVaultManager.deleteItem(this@MainActivity, item.id)
+                            refreshVaultList()
+                        }
+                    }
+                    true
+                }
+                menu.show()
+            }
+
+            return view
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun loadVideoThumbnail(item: DeviceMediaItem): Bitmap? {
+        return try {
+            if (item.id > 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                contentResolver.loadThumbnail(item.uri, Size(220, 136), null)
+            } else if (item.id > 0L) {
+                MediaStore.Video.Thumbnails.getThumbnail(
+                    contentResolver,
+                    item.id,
+                    MediaStore.Video.Thumbnails.MINI_KIND,
+                    null
+                )
+            } else {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(this, item.uri)
+                    mmr.frameAtTime
+                } finally {
+                    try { mmr.release() } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 }

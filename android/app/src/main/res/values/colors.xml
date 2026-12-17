@@ -1,17 +1,21 @@
 <resources>
-    <color name="bg_canvas">#F7F7F5</color>
-    <color name="bg_surface">#FFFFFF</color>
-    <color name="bg_subtle">#F4F4F1</color>
-    <color name="bg_nav_track">#ECECE8</color>
-    <color name="ink_primary">#111111</color>
-    <color name="ink_secondary">#666662</color>
-    <color name="ink_tab_inactive">#5C5C58</color>
-    <color name="ink_muted">#8C8C88</color>
-    <color name="border_subtle">#E4E4DF</color>
-    <color name="divider_subtle">#F0F0EC</color>
-    <color name="error_red">#B42318</color>
-    <color name="fb_blue">#1877F2</color>
-    <color name="fb_tint">#EEF4FF</color>
-    <color name="tg_blue">#229ED9</color>
-    <color name="tg_tint">#EAF6FC</color>
+    <color name="bg_canvas">#0D0D0F</color>
+    <color name="bg_surface">#16171A</color>
+    <color name="bg_subtle">#1E2025</color>
+    <color name="bg_nav_track">#1E2025</color>
+    <color name="ink_primary">#FFFFFF</color>
+    <color name="ink_secondary">#9BA0A8</color>
+    <color name="ink_tab_inactive">#7A7F87</color>
+    <color name="ink_muted">#686D75</color>
+    <color name="border_subtle">#26282E</color>
+    <color name="divider_subtle">#202227</color>
+    <color name="accent_green">#00D65B</color>
+    <color name="accent_text">#071B0E</color>
+    <color name="vip_gold">#E6C573</color>
+    <color name="vip_gold_ink">#2B1F05</color>
+    <color name="error_red">#F43F5E</color>
+    <color name="fb_blue">#3B82F6</color>
+    <color name="fb_tint">#182338</color>
+    <color name="tg_blue">#38BDF8</color>
+    <color name="tg_tint">#152632</color>
 </resources>

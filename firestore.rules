@@ -1,0 +1,106 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          request.auth.token.email == 'bisnuanimation@gmail.com' &&
+          request.auth.token.email_verified == true
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidPhoneSignup(data) {
+      return data.keys().hasAll([
+          'fullPhone',
+          'countryCode',
+          'countryName',
+          'dialCode',
+          'nationalNumber',
+          'platform',
+          'deviceLabel',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'fullPhone',
+          'countryCode',
+          'countryName',
+          'dialCode',
+          'nationalNumber',
+          'platform',
+          'deviceLabel',
+          'createdAt'
+        ]) &&
+        data.fullPhone is string &&
+        data.fullPhone.size() >= 6 &&
+        data.fullPhone.size() <= 24 &&
+        data.fullPhone.matches('^\\+[0-9]{5,20}$') &&
+        data.countryCode is string &&
+        data.countryCode.size() >= 2 &&
+        data.countryCode.size() <= 3 &&
+        data.countryCode.matches('^[A-Z]{2,3}$') &&
+        data.countryName is string &&
+        data.countryName.size() >= 2 &&
+        data.countryName.size() <= 80 &&
+        data.dialCode is string &&
+        data.dialCode.size() >= 2 &&
+        data.dialCode.size() <= 8 &&
+        data.dialCode.matches('^\\+[0-9\\-]{1,7}$') &&
+        data.nationalNumber is string &&
+        data.nationalNumber.size() >= 4 &&
+        data.nationalNumber.size() <= 16 &&
+        data.nationalNumber.matches('^[0-9]{4,16}$') &&
+        data.platform is string &&
+        data.platform.size() <= 16 &&
+        data.platform in ['web', 'android'] &&
+        data.deviceLabel is string &&
+        data.deviceLabel.size() <= 80 &&
+        data.createdAt is timestamp;
+    }
+
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    match /phoneSignups/{signupId} {
+      allow get: if isAdmin() && isValidId(signupId);
+      allow list: if isAdmin();
+      allow create: if isValidId(signupId) &&
+        isValidPhoneSignup(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(signupId) &&
+        isValidPhoneSignup(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['countryName', 'deviceLabel']);
+      allow delete: if isAdmin() && isValidId(signupId);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isAdmin() && isValidId(adminId);
+      allow list, create, update, delete: if false;
+    }
+  }
+}
