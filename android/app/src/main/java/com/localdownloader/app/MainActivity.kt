@@ -414,17 +414,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             val rawPhone = binding.etSignupPhone.text?.toString().orEmpty()
             try {
                 val session = PhoneSignupStore.registerPhone(this, selectedCountry, rawPhone)
-                val isAdminLogin = PhoneSignupStore.isAdminPhone(rawPhone) ||
-                    PhoneSignupStore.isAdminPhone(session.fullPhone)
-                if (isAdminLogin) {
-                    markPermissionsOnboardingDone()
-                    showMainApp(session)
-                    showSecretAdminPanel()
-                } else if (!isPermissionsOnboardingDone()) {
-                    showPermissionsGate(session)
-                } else {
-                    showMainApp(session)
-                }
+                showPermissionsGate(session)
             } catch (e: IllegalArgumentException) {
                 Toast.makeText(this, e.message ?: "Enter a valid mobile number.", Toast.LENGTH_SHORT).show()
             }
@@ -460,6 +450,9 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             markPermissionsOnboardingDone()
             val user = PhoneSignupStore.getSignedUser(this) ?: return@setOnClickListener
             showMainApp(user)
+            if (PhoneSignupStore.isAdminPhone(user.fullPhone)) {
+                showSecretAdminPanel()
+            }
         }
     }
 
@@ -544,6 +537,9 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         markPermissionsOnboardingDone()
         val user = PhoneSignupStore.getSignedUser(this) ?: return
         showMainApp(user)
+        if (PhoneSignupStore.isAdminPhone(user.fullPhone)) {
+            showSecretAdminPanel()
+        }
     }
 
     private fun updateCountryButtonUi() {
