@@ -57,7 +57,7 @@ jobs:
             -destkeystore app/app-signing.jks -deststoretype JKS -deststorepass localdownloader123 \
             -noprompt
           keytool -list -keystore app/app-signing.jks -storetype JKS -storepass localdownloader123
-          gradle assembleDebug --no-daemon --console=plain \
+          gradle assembleDebug --no-daemon --console=plain --info \
             -PappVersionCode=${{ steps.version.outputs.code }} \
             -PappVersionName=${{ steps.version.outputs.name }}
           rm -f app/app-signing.jks
