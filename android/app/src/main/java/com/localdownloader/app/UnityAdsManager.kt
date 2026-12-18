@@ -96,7 +96,6 @@ object UnityAdsManager {
         isInitializing = true
 
         try {
-            UnityAds.setDebugMode(TEST_MODE)
             UnityAds.initialize(
                 appCtx,
                 GAME_ID,
