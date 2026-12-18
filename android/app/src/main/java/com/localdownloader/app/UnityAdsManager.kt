@@ -46,7 +46,7 @@ object UnityAdsManager {
     /**
      * Switch to `false` when publishing your live production build.
      */
-    const val TEST_MODE = true
+    const val TEST_MODE = false
 
     /**
      * Base pre-ad countdown (3s) and max wait (5s) matching the 1-5s UX policy.
