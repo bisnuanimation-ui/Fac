@@ -840,6 +840,15 @@
                                 android:orientation="vertical" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
+
+                    <!-- Unity Banner Ad container (BP_Banner_Android) -->
+                    <FrameLayout
+                        android:id="@+id/bannerAdContainer"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center_horizontal"
+                        android:layout_marginTop="14dp"
+                        android:visibility="gone" />
                 </LinearLayout>
             </ScrollView>
 
@@ -1690,14 +1699,14 @@
                                 <ImageView
                                     android:layout_width="20dp"
                                     android:layout_height="20dp"
-                                    android:src="@drawable/ic_telegram" />
+                                    android:src="@drawable/ic_facebook" />
 
                                 <TextView
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_marginStart="14dp"
                                     android:layout_weight="1"
-                                    android:text="Help &amp; Feedback"
+                                    android:text="Helpline (Facebook)"
                                     android:textColor="@color/ink_primary"
                                     android:textSize="14sp" />
                             </LinearLayout>

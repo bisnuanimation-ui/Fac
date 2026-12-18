@@ -535,6 +535,15 @@ class DownloadService : Service() {
         }
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        releaseLocks()
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         releaseLocks()
         super.onDestroy()

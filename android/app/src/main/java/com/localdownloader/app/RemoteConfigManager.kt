@@ -20,7 +20,7 @@ data class RemoteSettings(
     val autoFetchOnShare: Boolean = true,
     val maintenanceMode: Boolean = false,
     val appNoticeMessage: String = "",
-    val facebookUrl: String = "https://www.facebook.com/share/1A3LRdQkkb/",
+    val facebookUrl: String = "https://www.facebook.com/share/1975P8FMhF/",
     val telegramUrl: String = "https://t.me/vBnCZb49IpVlYTJl",
     val latestVersionCode: Long = 1L,
     val updateUrl: String = "https://t.me/vBnCZb49IpVlYTJl",

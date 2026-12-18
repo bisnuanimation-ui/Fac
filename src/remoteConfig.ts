@@ -32,7 +32,7 @@ export const DEFAULT_REMOTE_SETTINGS: AppRemoteSettings = {
   autoFetchOnShare: true,
   maintenanceMode: false,
   appNoticeMessage: '',
-  facebookUrl: 'https://www.facebook.com/share/1A3LRdQkkb/',
+  facebookUrl: 'https://www.facebook.com/share/1975P8FMhF/',
   telegramUrl: 'https://t.me/vBnCZb49IpVlYTJl',
   latestVersionCode: 1,
   updateUrl: 'https://t.me/vBnCZb49IpVlYTJl',

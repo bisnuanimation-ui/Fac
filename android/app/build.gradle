@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace 'com.localdownloader.app'
-    compileSdk 34
+    compileSdk 35
 
     defaultConfig {
         applicationId "com.localdownloader.app"
         minSdk 24
-        targetSdk 34
+        targetSdk 35
         versionCode project.hasProperty('appVersionCode') ? project.property('appVersionCode').toInteger() : 15
         versionName project.hasProperty('appVersionName') ? project.property('appVersionName').toString() : "1.0.15"
 
@@ -90,6 +90,9 @@ dependencies {
     // Firebase Remote Config
     implementation platform('com.google.firebase:firebase-bom:33.1.2')
     implementation 'com.google.firebase:firebase-config-ktx'
+
+    // Unity Ads SDK
+    implementation 'com.unity3d.ads:unity-ads:4.16.0'
 }
 
 // Apply Google Services plugin automatically when google-services.json is placed in android/app/

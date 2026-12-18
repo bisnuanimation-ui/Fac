@@ -3805,26 +3805,16 @@ export default function App() {
               </button>
             </div>
             <p style={{color: theme.muted}} className="text-[13px]">
-              Need assistance or want to request a feature? Join our official Telegram or Facebook community directly below.
+              Need assistance or want to request a feature? Contact our official Facebook helpline directly below.
             </p>
-            <div className="grid grid-cols-2 gap-2.5">
-              <a
-                href={remoteSettings.telegramUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[42px] rounded-xl bg-[#38BDF8]/15 text-[#38BDF8] text-[13px] font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Share2 className="w-4 h-4" /> Telegram
-              </a>
-              <a
-                href={remoteSettings.facebookUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[42px] rounded-xl bg-[#3B82F6]/15 text-[#3B82F6] text-[13px] font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Info className="w-4 h-4" /> Community
-              </a>
-            </div>
+            <a
+              href="https://www.facebook.com/share/1975P8FMhF/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] rounded-xl bg-[#3B82F6]/15 text-[#3B82F6] text-[13px] font-semibold flex items-center justify-center gap-2"
+            >
+              <Info className="w-4 h-4" /> Open Facebook Helpline
+            </a>
           </div>
         </div>
       )}

@@ -134,7 +134,16 @@ class MediaPlaybackService : Service() {
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .build()
             )
-            mp.setDataSource(applicationContext, Uri.parse(uriStr))
+            val uri = Uri.parse(uriStr)
+            try {
+                mp.setDataSource(applicationContext, uri)
+            } catch (_: Exception) {
+                val pfd = contentResolver.openFileDescriptor(uri, "r")
+                    ?: throw IllegalStateException("Cannot open audio file")
+                pfd.use {
+                    mp.setDataSource(it.fileDescriptor)
+                }
+            }
             mp.setOnPreparedListener { player ->
                 try {
                     if (seekMs > 0 && seekMs < player.duration) {

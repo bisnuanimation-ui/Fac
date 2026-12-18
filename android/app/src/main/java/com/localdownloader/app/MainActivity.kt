@@ -66,6 +66,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -261,6 +262,8 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         updateStoragePermissionUi()
         if (hasVideoStoragePermission()) {
             loadDeviceVideos()
+        }
+        if (hasAudioStoragePermission()) {
             loadDeviceMusic()
         }
     }
@@ -361,8 +364,11 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         setupSignupGate()
         setupPermissionsGate()
         setupUi()
+        setupEdgeToEdgeInsets()
         setupBackNavigation()
         applyTheme(currentTheme)
+        UnityAdsManager.init(applicationContext)
+        UnityAdsManager.attachBanner(this, binding.bannerAdContainer)
 
         val signedUser = PhoneSignupStore.getSignedUser(this)
         if (signedUser == null) {
@@ -389,6 +395,51 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 }
             }
         }
+    }
+
+    private fun setupEdgeToEdgeInsets() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
+        val signupPadL = binding.layoutSignupGate.paddingLeft
+        val signupPadT = binding.layoutSignupGate.paddingTop
+        val signupPadR = binding.layoutSignupGate.paddingRight
+        val signupPadB = binding.layoutSignupGate.paddingBottom
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootMain) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            binding.layoutMainApp.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            binding.layoutPermissionsGate.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            binding.layoutSignupGate.setPadding(
+                signupPadL + bars.left,
+                signupPadT + bars.top,
+                signupPadR + bars.right,
+                signupPadB + bars.bottom
+            )
+
+            (binding.layoutPlayerTopBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                if (lp.topMargin != bars.top || lp.leftMargin != bars.left || lp.rightMargin != bars.right) {
+                    lp.topMargin = bars.top
+                    lp.leftMargin = bars.left
+                    lp.rightMargin = bars.right
+                    binding.layoutPlayerTopBar.layoutParams = lp
+                }
+            }
+            (binding.layoutPlayerControls.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                if (lp.bottomMargin != bars.bottom || lp.leftMargin != bars.left || lp.rightMargin != bars.right) {
+                    lp.bottomMargin = bars.bottom
+                    lp.leftMargin = bars.left
+                    lp.rightMargin = bars.right
+                    binding.layoutPlayerControls.layoutParams = lp
+                }
+            }
+            insets
+        }
+        ViewCompat.requestApplyInsets(binding.rootMain)
     }
 
     // ==================== SIGN-UP & ALL-PERMISSIONS GATES ====================
@@ -460,7 +511,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         val accent = currentTheme.accent
         val warn = Color.parseColor("#F59E0B")
 
-        val storageOk = hasVideoStoragePermission()
+        val storageOk = hasVideoStoragePermission() && hasAudioStoragePermission()
         binding.tvPermStorageStatus.text = if (storageOk) "Granted ✓" else "Tap Grant"
         binding.tvPermStorageStatus.setTextColor(if (storageOk) accent else warn)
 
@@ -487,7 +538,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
     private fun grantNextSelectedPermissionOrEnter() {
         val runtimeNeeded = mutableListOf<String>()
-        if (binding.cbPermStorage.isChecked && !hasVideoStoragePermission()) {
+        if (binding.cbPermStorage.isChecked && (!hasVideoStoragePermission() || !hasAudioStoragePermission())) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 runtimeNeeded.add(Manifest.permission.READ_MEDIA_VIDEO)
                 runtimeNeeded.add(Manifest.permission.READ_MEDIA_AUDIO)
@@ -574,6 +625,8 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         updateStoragePermissionUi()
         if (hasVideoStoragePermission()) {
             loadDeviceVideos()
+        }
+        if (hasAudioStoragePermission()) {
             loadDeviceMusic()
         }
     }
@@ -654,7 +707,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         binding.listMusicTracks.adapter = musicAdapter
         binding.listMusicTracks.setOnItemClickListener { _, _, position, _ ->
             if (position in displayedMusic.indices) {
-                playFromPlaylist(displayedMusic, position, openOverlay = false, autoPlay = true)
+                playFromPlaylist(displayedMusic, position, openOverlay = true, autoPlay = true)
             }
         }
 
@@ -726,11 +779,16 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
         // Music Shuffle All
         binding.btnShuffleAll.setOnClickListener {
+            if (!hasAudioStoragePermission()) {
+                requestAudioStoragePermission()
+                return@setOnClickListener
+            }
             if (displayedMusic.isEmpty()) {
+                loadDeviceMusic()
                 Toast.makeText(this, "No audio tracks found yet.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            playFromPlaylist(displayedMusic.shuffled(), 0, openOverlay = false, autoPlay = true)
+            playFromPlaylist(displayedMusic.shuffled(), 0, openOverlay = true, autoPlay = true)
         }
 
         // Vault Controls
@@ -803,7 +861,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             }
             startActivity(Intent.createChooser(send, "Share App"))
         }
-        binding.btnMeFeedback.setOnClickListener { openExternalUrl(remoteSettings.telegramUrl) }
+        binding.btnMeFeedback.setOnClickListener { openExternalUrl("https://www.facebook.com/share/1975P8FMhF/") }
         binding.btnMeHeaderLogout.setOnClickListener { performPhoneLogout() }
         binding.btnMeLogout.setOnClickListener { performPhoneLogout() }
 
@@ -973,7 +1031,11 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                     setPadding(0, (6 * density).toInt(), 0, (6 * density).toInt())
                     setOnClickListener {
                         val idx = displayedMusic.indexOfFirst { it.uri == tr.uri }
-                        if (idx >= 0) playFromPlaylist(displayedMusic, idx, openOverlay = false, autoPlay = true)
+                        if (idx >= 0) {
+                            playFromPlaylist(displayedMusic, idx, openOverlay = true, autoPlay = true)
+                        } else {
+                            playFromPlaylist(listOf(tr), 0, openOverlay = true, autoPlay = true)
+                        }
                     }
                 })
             }
@@ -1555,21 +1617,26 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                             bottomMargin = (8 * density).toInt()
                         }
                         setOnClickListener {
-                            val svc = Intent(this@MainActivity, DownloadService::class.java).apply {
-                                action = DownloadService.ACTION_START_DOWNLOAD
-                                putExtra(DownloadService.EXTRA_URL, meta.resolvedUrl)
-                                putExtra(DownloadService.EXTRA_FORMAT, opt.formatSelector)
-                                putExtra(DownloadService.EXTRA_IS_AUDIO, opt.isAudio)
-                                putExtra(DownloadService.EXTRA_EXT, opt.ext)
-                                putExtra(DownloadService.EXTRA_AUDIO_QUALITY, opt.audioQuality)
-                                putExtra(DownloadService.EXTRA_LABEL, opt.label)
-                            }
-                            ContextCompat.startForegroundService(this@MainActivity, svc)
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Downloading (${opt.label})...",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            UnityAdsManager.runDownloadWithAdGate(
+                                activity = this@MainActivity,
+                                onProceedDownload = {
+                                    val svc = Intent(this@MainActivity, DownloadService::class.java).apply {
+                                        action = DownloadService.ACTION_START_DOWNLOAD
+                                        putExtra(DownloadService.EXTRA_URL, meta.resolvedUrl)
+                                        putExtra(DownloadService.EXTRA_FORMAT, opt.formatSelector)
+                                        putExtra(DownloadService.EXTRA_IS_AUDIO, opt.isAudio)
+                                        putExtra(DownloadService.EXTRA_EXT, opt.ext)
+                                        putExtra(DownloadService.EXTRA_AUDIO_QUALITY, opt.audioQuality)
+                                        putExtra(DownloadService.EXTRA_LABEL, opt.label)
+                                    }
+                                    ContextCompat.startForegroundService(this@MainActivity, svc)
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Downloading (${opt.label})...",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
                         }
                     }
                     binding.layoutDownloadFormats.addView(btn)
@@ -1597,8 +1664,12 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         if (tab == MainTab.VAULT) {
             updateVaultLockStateUi()
             if (isVaultUnlocked) refreshVaultList()
-        } else if (tab == MainTab.MUSIC && allMusicItems.isEmpty() && hasVideoStoragePermission()) {
-            loadDeviceMusic()
+        } else if (tab == MainTab.MUSIC) {
+            if (!hasAudioStoragePermission()) {
+                requestAudioStoragePermission()
+            } else if (allMusicItems.isEmpty()) {
+                loadDeviceMusic()
+            }
         }
         updateNavTintColors()
     }
@@ -2036,6 +2107,25 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         }
     }
 
+    private fun hasAudioStoragePermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun requestAudioStoragePermission() {
+        val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        permissionLauncher.launch(needed)
+    }
+
     private fun requestStoragePermissionsOnly() {
         val needed = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2109,9 +2199,9 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             }
         }
 
-        // 2. Music Tab rendering
+        // 2. Music Tab rendering (strictly audio items — never fall back to video files)
         displayedMusic.clear()
-        val audioSource = if (allMusicItems.isNotEmpty()) allMusicItems else activePool
+        val audioSource = allMusicItems.filter { !recycleBinUris.contains(it.uri.toString()) }
         val musicFiltered = when (currentMusicSubTab) {
             MusicSubTab.PLAYLIST -> audioSource.filter { favoriteUris.contains(it.uri.toString()) }.ifEmpty { audioSource }
             MusicSubTab.FOLDER -> audioSource.sortedBy { it.folderName.lowercase() }
@@ -2166,7 +2256,13 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                     if (idx >= 0) {
                         playFromPlaylist(displayedVideos, idx, openOverlay = true, autoPlay = true)
                     } else {
-                        playFromPlaylist(listOf(item), 0, openOverlay = true, autoPlay = true)
+                        val activeVideos = allVideoItems.filter { !recycleBinUris.contains(it.uri.toString()) }
+                        val poolIdx = activeVideos.indexOfFirst { it.uri == item.uri }
+                        if (poolIdx >= 0) {
+                            playFromPlaylist(activeVideos, poolIdx, openOverlay = true, autoPlay = true)
+                        } else {
+                            playFromPlaylist(listOf(item), 0, openOverlay = true, autoPlay = true)
+                        }
                     }
                 }
             }
@@ -2385,7 +2481,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                             val relPath = if (relCol >= 0) cursor.getString(relCol).orEmpty().trimEnd('/') else "Music"
                             val folder = relPath.substringAfterLast('/').ifBlank { "Music" }
 
-                            if (duration >= 1000L || size > 0L) {
+                            if (size > 0L) {
                                 results.add(
                                     DeviceMediaItem(
                                         id = id,
@@ -2405,6 +2501,60 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                         }
                     }
                 } catch (_: Exception) {
+                }
+
+                if (results.isEmpty()) {
+                    try {
+                        val filesUri = MediaStore.Files.getContentUri("external")
+                        val fProj = mutableListOf(
+                            MediaStore.Files.FileColumns._ID,
+                            MediaStore.Files.FileColumns.DISPLAY_NAME,
+                            MediaStore.Files.FileColumns.SIZE
+                        )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            fProj.add(MediaStore.Files.FileColumns.RELATIVE_PATH)
+                        }
+                        val audioExts = setOf("mp3", "m4a", "aac", "wav", "ogg", "flac", "opus", "amr")
+                        contentResolver.query(
+                            filesUri,
+                            fProj.toTypedArray(),
+                            "${MediaStore.Files.FileColumns.SIZE} > 0",
+                            null,
+                            "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
+                        )?.use { cursor ->
+                            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+                            val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                cursor.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH)
+                            } else -1
+                            var count = 0
+                            while (cursor.moveToNext() && count < 300) {
+                                val displayName = cursor.getString(nameCol).orEmpty()
+                                val ext = displayName.substringAfterLast('.', "").lowercase()
+                                if (ext !in audioExts) continue
+                                val id = cursor.getLong(idCol)
+                                val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
+                                val relPath = if (relCol >= 0) cursor.getString(relCol).orEmpty().trimEnd('/') else "Music"
+                                val folder = relPath.substringAfterLast('/').ifBlank { "Music" }
+                                results.add(
+                                    DeviceMediaItem(
+                                        id = id,
+                                        uri = ContentUris.withAppendedId(filesUri, id),
+                                        title = displayName.substringBeforeLast('.').ifBlank { "Audio $id" },
+                                        durationMs = 0L,
+                                        sizeBytes = size,
+                                        width = 0,
+                                        height = 0,
+                                        folderName = folder,
+                                        isAudio = true
+                                    )
+                                )
+                                count++
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
                 }
                 results
             }
@@ -2580,21 +2730,29 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private fun updateMiniPlayerUi() {
         val active = currentMedia
         if (active == null || isOverlayOpen || isFullscreen || isInPip) {
-            binding.layoutMiniPlayer.visibility = View.GONE
+            if (binding.layoutMiniPlayer.visibility != View.GONE) {
+                binding.layoutMiniPlayer.visibility = View.GONE
+            }
             return
         }
-        binding.layoutMiniPlayer.visibility = View.VISIBLE
-        binding.tvMiniTitle.text = active.title
+        if (binding.layoutMiniPlayer.visibility != View.VISIBLE) {
+            binding.layoutMiniPlayer.visibility = View.VISIBLE
+        }
+        if (binding.tvMiniTitle.text != active.title) {
+            binding.tvMiniTitle.text = active.title
+        }
         val playing = isCurrentlyPlaying()
-        binding.tvMiniSub.text = if (screenOffModeEnabled) {
-            "Screen-Off Audio Active"
-        } else if (playing) {
-            "Playing · ${active.folderName}"
-        } else {
-            "Paused · Tap to open"
+        val nextSub = when {
+            screenOffModeEnabled -> "Screen-Off Audio Active"
+            playing -> "Playing · ${active.folderName}"
+            !isPrepared && pendingAutoPlay -> "Loading · ${active.folderName}"
+            else -> "Paused · Tap to open"
+        }
+        if (binding.tvMiniSub.text != nextSub) {
+            binding.tvMiniSub.text = nextSub
         }
         binding.btnMiniPlayPause.setImageResource(
-            if (playing) R.drawable.ic_pause else R.drawable.ic_play
+            if (playing || (!isPrepared && pendingAutoPlay)) R.drawable.ic_pause else R.drawable.ic_play
         )
     }
 
@@ -2627,11 +2785,23 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         playMediaItem(index, openOverlay = openOverlay, autoPlay = autoPlay)
     }
 
-    private fun saveResumePosition(uri: Uri, posMs: Int) {
-        if (posMs < 3000) return
+    private fun saveResumePosition(uri: Uri, posMs: Int, durationMs: Int = 0) {
+        if (posMs < 3000 || (durationMs > 0 && posMs >= durationMs - 2500)) {
+            if (durationMs > 0 && posMs >= durationMs - 2500) {
+                removeResumePosition(uri)
+            }
+            return
+        }
         getSharedPreferences(PREF_RESUME_POS, Context.MODE_PRIVATE)
             .edit()
             .putInt(uri.toString(), posMs)
+            .apply()
+    }
+
+    private fun removeResumePosition(uri: Uri) {
+        getSharedPreferences(PREF_RESUME_POS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(uri.toString())
             .apply()
     }
 
@@ -2644,7 +2814,11 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         val item = currentPlaylist.getOrNull(index) ?: return
         currentMedia?.let { prev ->
             if (isPrepared && !prev.isAudio) {
-                try { saveResumePosition(prev.uri, mediaPlayer?.currentPosition ?: 0) } catch (_: Exception) {}
+                try {
+                    val curPos = mediaPlayer?.currentPosition ?: 0
+                    val dur = mediaPlayer?.duration ?: 0
+                    saveResumePosition(prev.uri, curPos, dur)
+                } catch (_: Exception) {}
             }
         }
 
@@ -2680,6 +2854,8 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
         if (screenOffModeEnabled) {
             setVinylAudioMode(true)
+            binding.btnBackToVideo.visibility = if (item.isAudio) View.GONE else View.VISIBLE
+            binding.btnMakeAudio.visibility = if (item.isAudio) View.GONE else View.VISIBLE
             startScreenOffService(item, savedResume)
             updateScreenLabels()
             updateMiniPlayerUi()
@@ -2688,6 +2864,8 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
         vinylAudioStageOpen = item.isAudio
         binding.layoutAudioOnlyStage.visibility = if (item.isAudio) View.VISIBLE else View.GONE
+        binding.btnBackToVideo.visibility = if (item.isAudio) View.GONE else View.VISIBLE
+        binding.btnMakeAudio.visibility = if (item.isAudio) View.GONE else View.VISIBLE
         binding.textureVideo.visibility = if (item.isAudio) View.GONE else View.VISIBLE
         binding.textureVideo.scaleX = if (isMirrorMode) -1f else 1f
         if (item.isAudio) startVinylSpin() else stopVinylSpin()
@@ -2735,7 +2913,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             )
             targetMp.setScreenOnWhilePlaying(true)
             targetMp.setOnVideoSizeChangedListener { _, width, height ->
-                if (width > 0 && height > 0) {
+                if (!item.isAudio && width > 0 && height > 0) {
                     videoWidth = width
                     videoHeight = height
                     updateVideoSurfaceLayout()
@@ -2753,6 +2931,8 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 }
                 if (isMuted) {
                     try { player.setVolume(0f, 0f) } catch (_: Exception) {}
+                } else {
+                    try { player.setVolume(1f, 1f) } catch (_: Exception) {}
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed != 1.0f) {
                     try {
@@ -2761,11 +2941,13 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                         player.playbackParams = pp
                     } catch (_: Exception) {}
                 }
-                if (player.videoWidth > 0 && player.videoHeight > 0) {
+                if (!item.isAudio && player.videoWidth > 0 && player.videoHeight > 0) {
                     videoWidth = player.videoWidth
                     videoHeight = player.videoHeight
                 }
-                updateVideoSurfaceLayout()
+                if (!item.isAudio) {
+                    updateVideoSurfaceLayout()
+                }
                 if (pendingAutoPlay) {
                     player.start()
                 }
@@ -2774,12 +2956,39 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 updateMiniPlayerUi()
             }
             targetMp.setOnCompletionListener {
-                updatePlayPauseIcon()
-                updateMiniPlayerUi()
+                removeResumePosition(item.uri)
+                isPrepared = false
                 when (loopMode) {
-                    LoopMode.REPEAT_ONE -> playMediaItem(currentIndex, openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
-                    LoopMode.ONCE -> {}
-                    LoopMode.SHUFFLE, LoopMode.LOOP_ALL -> if (currentPlaylist.size > 1) playRelative(+1)
+                    LoopMode.REPEAT_ONE -> {
+                        playMediaItem(currentIndex, openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+                    }
+                    LoopMode.ONCE -> {
+                        stopVinylSpin()
+                        updatePlayPauseIcon()
+                        updateMiniPlayerUi()
+                    }
+                    LoopMode.SHUFFLE -> {
+                        if (currentPlaylist.size > 1) {
+                            val candidates = currentPlaylist.indices.filter { it != currentIndex }
+                            playMediaItem(candidates.random(), openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+                        } else {
+                            stopVinylSpin()
+                            updatePlayPauseIcon()
+                            updateMiniPlayerUi()
+                        }
+                    }
+                    LoopMode.LOOP_ALL -> {
+                        val nextIdx = currentIndex + 1
+                        if (nextIdx in currentPlaylist.indices) {
+                            playMediaItem(nextIdx, openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+                        } else {
+                            stopVinylSpin()
+                            binding.seekBarProgress.progress = 0
+                            binding.tvCurrentTime.text = formatDuration(0L)
+                            updatePlayPauseIcon()
+                            updateMiniPlayerUi()
+                        }
+                    }
                 }
             }
             targetMp.setOnErrorListener { _, _, _ ->
@@ -2799,9 +3008,14 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 }
                 isPrepared = false
                 pendingVideoPrepare = false
+                stopVinylSpin()
                 updatePlayPauseIcon()
                 updateMiniPlayerUi()
-                Toast.makeText(this, "Could not play this video format.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this,
+                    if (item.isAudio) "Could not play this audio file." else "Could not play this video format.",
+                    Toast.LENGTH_SHORT
+                ).show()
                 true
             }
         }
@@ -2983,7 +3197,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                     "Saved MP3/M4A: ${extracted.displayName}",
                     Toast.LENGTH_LONG
                 ).show()
-                if (hasVideoStoragePermission()) loadDeviceMusic()
+                if (hasAudioStoragePermission()) loadDeviceMusic()
             } catch (e: Exception) {
                 Toast.makeText(
                     this@MainActivity,
@@ -3180,7 +3394,11 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private fun releaseMediaPlayer() {
         currentMedia?.let { cur ->
             if (isPrepared && !cur.isAudio) {
-                try { saveResumePosition(cur.uri, mediaPlayer?.currentPosition ?: 0) } catch (_: Exception) {}
+                try {
+                    val curPos = mediaPlayer?.currentPosition ?: 0
+                    val dur = mediaPlayer?.duration ?: 0
+                    saveResumePosition(cur.uri, curPos, dur)
+                } catch (_: Exception) {}
             }
         }
         isPrepared = false
@@ -3501,6 +3719,8 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             updateStoragePermissionUi()
             if (hasVideoStoragePermission()) {
                 loadDeviceVideos()
+            }
+            if (hasAudioStoragePermission()) {
                 loadDeviceMusic()
             }
         }
@@ -3540,6 +3760,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         progressHandler.removeCallbacks(progressTicker)
         stopVinylSpin()
         MediaPlaybackService.stateListener = null
+        UnityAdsManager.destroyBanner()
         releaseMediaPlayer()
         super.onDestroy()
     }
@@ -4161,21 +4382,26 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         option: FormatOption,
         openedFromShare: Boolean
     ) {
-        val serviceIntent = Intent(this, DownloadService::class.java).apply {
-            action = DownloadService.ACTION_START_DOWNLOAD
-            putExtra(DownloadService.EXTRA_URL, url)
-            putExtra(DownloadService.EXTRA_FORMAT, option.formatSelector)
-            putExtra(DownloadService.EXTRA_IS_AUDIO, option.isAudio)
-            putExtra(DownloadService.EXTRA_EXT, option.ext)
-            putExtra(DownloadService.EXTRA_AUDIO_QUALITY, option.audioQuality)
-            putExtra(DownloadService.EXTRA_LABEL, option.label)
-        }
-        ContextCompat.startForegroundService(this, serviceIntent)
-        Toast.makeText(this, "Download started in background.", Toast.LENGTH_SHORT).show()
+        UnityAdsManager.runDownloadWithAdGate(
+            activity = this,
+            onProceedDownload = {
+                val serviceIntent = Intent(this, DownloadService::class.java).apply {
+                    action = DownloadService.ACTION_START_DOWNLOAD
+                    putExtra(DownloadService.EXTRA_URL, url)
+                    putExtra(DownloadService.EXTRA_FORMAT, option.formatSelector)
+                    putExtra(DownloadService.EXTRA_IS_AUDIO, option.isAudio)
+                    putExtra(DownloadService.EXTRA_EXT, option.ext)
+                    putExtra(DownloadService.EXTRA_AUDIO_QUALITY, option.audioQuality)
+                    putExtra(DownloadService.EXTRA_LABEL, option.label)
+                }
+                ContextCompat.startForegroundService(this, serviceIntent)
+                Toast.makeText(this, "Download started in background.", Toast.LENGTH_SHORT).show()
 
-        if (openedFromShare) {
-            moveTaskToBack(true)
-        }
+                if (openedFromShare) {
+                    moveTaskToBack(true)
+                }
+            }
+        )
     }
 
     private fun formatDuration(ms: Long): String {
@@ -4348,6 +4574,10 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
             rowRoot.setBackgroundColor(if (isCurrent) currentTheme.surfaceAlt else Color.TRANSPARENT)
 
+            view.setOnClickListener {
+                playFromPlaylist(displayedMusic, position, openOverlay = true, autoPlay = true)
+            }
+
             btnMore.visibility = View.VISIBLE
             btnMore.setOnClickListener { anchor ->
                 val menu = PopupMenu(this@MainActivity, anchor)
@@ -4356,7 +4586,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 menu.menu.add(0, 3, 2, "File Info")
                 menu.setOnMenuItemClickListener { mItem ->
                     when (mItem.itemId) {
-                        1 -> playFromPlaylist(displayedMusic, position, openOverlay = false, autoPlay = true)
+                        1 -> playFromPlaylist(displayedMusic, position, openOverlay = true, autoPlay = true)
                         2 -> {
                             currentPlaylist = displayedMusic.toMutableList()
                             screenOffModeEnabled = true
