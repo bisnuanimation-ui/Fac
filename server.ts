@@ -900,10 +900,576 @@ function getFriendlyErrorMessage(code: string): string {
   }
 }
 
+const CLOUD_PHOTO_MAX_BYTES = 10 * 1024 * 1024; // 10 MB per image
+const CLOUD_PHOTO_ALLOWED_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const CLOUD_PHOTO_RATE_LIMIT_WINDOW_MS = 60_000;
+const CLOUD_PHOTO_RATE_LIMIT_MAX = 20;
+const CLOUD_PHOTO_SIGNED_URL_TTL_SEC = 900; // 15 min
+const CLOUD_PHOTO_INDEX_PATH = path.join(os.tmpdir(), 'local-downloader-cloud-photos-index.json');
+
+interface CloudPhotoRecord {
+  id: string;
+  userKey: string;
+  userDisplay: string;
+  serial: number;
+  serialLabel: string;
+  hash: string;
+  clientMediaId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  dateTaken: string;
+  uploadedAt: string;
+  telegramFileId: string;
+  telegramMessageId: number;
+}
+
+interface CloudPhotoIndexData {
+  counters: Record<string, number>;
+  records: CloudPhotoRecord[];
+}
+
+const EPHEMERAL_PROXY_SECRET = crypto.randomBytes(32);
+const cloudPhotoRateMap = new Map<string, number[]>();
+const cloudPhotoUserQueues = new Map<string, Promise<unknown>>();
+let cloudPhotoIndexCache: CloudPhotoIndexData | null = null;
+
+function getTelegramBackupConfig(): {botToken: string; chatId: string; configured: boolean} {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_STORAGE_CHAT_ID || '').trim();
+  return {
+    botToken,
+    chatId,
+    configured: botToken.length > 10 && chatId.length > 0,
+  };
+}
+
+function getCloudPhotoSigningKey(): Buffer {
+  const explicit = (process.env.CLOUD_BACKUP_SIGNING_SECRET || '').trim();
+  if (explicit) {
+    return crypto.createHash('sha256').update(explicit).digest();
+  }
+  const {botToken} = getTelegramBackupConfig();
+  if (botToken) {
+    return crypto.createHmac('sha256', 'cloud-photo-proxy-v1').update(botToken).digest();
+  }
+  return EPHEMERAL_PROXY_SECRET;
+}
+
+function signCloudPhotoStreamUrl(recordId: string, userKey: string): string {
+  const exp = Math.floor(Date.now() / 1000) + CLOUD_PHOTO_SIGNED_URL_TTL_SEC;
+  const payload = `${recordId}:${userKey}:${exp}`;
+  const sig = crypto.createHmac('sha256', getCloudPhotoSigningKey()).update(payload).digest('hex');
+  return `/api/cloud-photos/${encodeURIComponent(recordId)}/stream?user=${encodeURIComponent(userKey)}&exp=${exp}&sig=${sig}`;
+}
+
+function verifyCloudPhotoSignature(recordId: string, userKey: string, expStr: string, sigStr: string): boolean {
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+  if (!/^[a-f0-9]{64}$/.test(sigStr)) return false;
+  const payload = `${recordId}:${userKey}:${exp}`;
+  const expected = crypto.createHmac('sha256', getCloudPhotoSigningKey()).update(payload).digest();
+  const provided = Buffer.from(sigStr, 'hex');
+  if (expected.length !== provided.length) return false;
+  return crypto.timingSafeEqual(expected, provided);
+}
+
+function normalizeCloudUserKey(rawUser: string): string {
+  const cleaned = rawUser.replace(/[^0-9A-Za-z+_.-]/g, '').slice(0, 64);
+  if (!cleaned) return '';
+  return crypto.createHash('sha256').update(`ld-user:${cleaned}`).digest('hex').slice(0, 20);
+}
+
+function maskUserDisplay(rawUser: string): string {
+  const digits = rawUser.replace(/[^0-9+]/g, '');
+  if (digits.length >= 6) {
+    return `${digits.slice(0, 3)}****${digits.slice(-3)}`;
+  }
+  return 'user';
+}
+
+function sanitizeImageFileName(rawName: string, mimeType: string): string {
+  const ext = mimeType === 'image/png' ? '.png' : mimeType === 'image/webp' ? '.webp' : '.jpg';
+  const base = path
+    .basename(rawName || 'photo')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/_{2,}/g, '_')
+    .slice(0, 64);
+  const withoutExt = base.replace(/\.(jpe?g|png|webp)$/i, '') || 'photo';
+  return `${withoutExt}${ext}`;
+}
+
+function matchesImageMagicBytes(buf: Buffer, mimeType: string): boolean {
+  if (buf.length < 12) return false;
+  if (mimeType === 'image/jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return (
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+function checkCloudPhotoRateLimit(bucketKey: string): boolean {
+  const now = Date.now();
+  const timestamps = (cloudPhotoRateMap.get(bucketKey) || []).filter(
+    (t) => now - t < CLOUD_PHOTO_RATE_LIMIT_WINDOW_MS,
+  );
+  if (timestamps.length >= CLOUD_PHOTO_RATE_LIMIT_MAX) {
+    cloudPhotoRateMap.set(bucketKey, timestamps);
+    return false;
+  }
+  timestamps.push(now);
+  cloudPhotoRateMap.set(bucketKey, timestamps);
+  return true;
+}
+
+function enqueueForCloudUser<T>(userKey: string, task: () => Promise<T>): Promise<T> {
+  const prev = cloudPhotoUserQueues.get(userKey) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  cloudPhotoUserQueues.set(userKey, next);
+  void next.finally(() => {
+    if (cloudPhotoUserQueues.get(userKey) === next) {
+      cloudPhotoUserQueues.delete(userKey);
+    }
+  });
+  return next;
+}
+
+async function loadCloudPhotoIndex(): Promise<CloudPhotoIndexData> {
+  if (cloudPhotoIndexCache) return cloudPhotoIndexCache;
+  try {
+    const raw = await fs.readFile(CLOUD_PHOTO_INDEX_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<CloudPhotoIndexData>;
+    cloudPhotoIndexCache = {
+      counters: parsed.counters && typeof parsed.counters === 'object' ? parsed.counters : {},
+      records: Array.isArray(parsed.records) ? parsed.records : [],
+    };
+  } catch {
+    cloudPhotoIndexCache = {counters: {}, records: []};
+  }
+  return cloudPhotoIndexCache;
+}
+
+async function saveCloudPhotoIndex(data: CloudPhotoIndexData): Promise<void> {
+  cloudPhotoIndexCache = data;
+  const tmpPath = `${CLOUD_PHOTO_INDEX_PATH}.${process.pid}.${Date.now()}.tmp`;
+  await fs.writeFile(tmpPath, JSON.stringify(data), 'utf8');
+  await fs.rename(tmpPath, CLOUD_PHOTO_INDEX_PATH);
+}
+
+async function sendImageToTelegram(params: {
+  botToken: string;
+  chatId: string;
+  imageBuffer: Buffer;
+  fileName: string;
+  mimeType: string;
+  caption: string;
+}): Promise<{fileId: string; messageId: number}> {
+  const endpoint = `https://api.telegram.org/bot${params.botToken}/sendDocument`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const form = new FormData();
+    form.append('chat_id', params.chatId);
+    form.append('caption', params.caption.slice(0, 1000));
+    const blob = new Blob([new Uint8Array(params.imageBuffer)], {type: params.mimeType});
+    form.append('document', blob, params.fileName);
+
+    const tgRes = await fetch(endpoint, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(25_000),
+    });
+
+    if (tgRes.status === 429 && attempt === 0) {
+      const retryData = (await tgRes.json().catch(() => ({}))) as {
+        parameters?: {retry_after?: number};
+      };
+      const waitSec = Math.min(Math.max(Number(retryData?.parameters?.retry_after) || 2, 1), 10);
+      await new Promise((r) => setTimeout(r, waitSec * 1000));
+      continue;
+    }
+
+    const payload = (await tgRes.json().catch(() => null)) as {
+      ok?: boolean;
+      description?: string;
+      result?: {
+        message_id?: number;
+        document?: {file_id?: string};
+        photo?: Array<{file_id?: string}>;
+      };
+    } | null;
+
+    if (!tgRes.ok || !payload?.ok || !payload.result?.message_id) {
+      throw new Error(payload?.description || 'Telegram upload rejected');
+    }
+
+    const fileId =
+      payload.result.document?.file_id ||
+      payload.result.photo?.[payload.result.photo.length - 1]?.file_id ||
+      '';
+    if (!fileId) {
+      throw new Error('Telegram did not return a file reference');
+    }
+
+    return {fileId, messageId: payload.result.message_id};
+  }
+  throw new Error('Telegram rate limit exceeded. Please retry shortly.');
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+
+  // Route-scoped larger JSON parser exclusively for consented image backup uploads
+  app.post(
+    '/api/cloud-photos/upload',
+    express.json({limit: '15mb'}),
+    async (req: Request, res: Response) => {
+      if (req.body?.consentGranted !== true) {
+        res.status(403).json({
+          error: 'User consent is required before uploading photos to the cloud.',
+        });
+        return;
+      }
+
+      const config = getTelegramBackupConfig();
+      if (!config.configured) {
+        res.status(503).json({
+          configured: false,
+          error:
+            'Cloud backup is not configured yet. Please set TELEGRAM_BOT_TOKEN and TELEGRAM_STORAGE_CHAT_ID in server secrets.',
+        });
+        return;
+      }
+
+      const rawUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+      const userKey = normalizeCloudUserKey(rawUserId);
+      if (!userKey) {
+        res.status(400).json({error: 'Valid signed-in user identifier is required.'});
+        return;
+      }
+
+      const ipKey = `ip:${req.ip || 'unknown'}`;
+      if (!checkCloudPhotoRateLimit(ipKey) || !checkCloudPhotoRateLimit(`user:${userKey}`)) {
+        res.status(429).json({error: 'Too many uploads. Please wait a minute and try again.'});
+        return;
+      }
+
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : '';
+      if (!CLOUD_PHOTO_ALLOWED_MIMES.has(mimeType)) {
+        res.status(400).json({error: 'Only JPEG, PNG, and WebP photos are supported.'});
+        return;
+      }
+
+      const rawBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+      const strippedBase64 = rawBase64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+      if (!strippedBase64) {
+        res.status(400).json({error: 'Image data is missing.'});
+        return;
+      }
+
+      let imageBuffer: Buffer;
+      try {
+        imageBuffer = Buffer.from(strippedBase64, 'base64');
+      } catch {
+        res.status(400).json({error: 'Invalid base64 image data.'});
+        return;
+      }
+
+      if (imageBuffer.length === 0 || imageBuffer.length > CLOUD_PHOTO_MAX_BYTES) {
+        res.status(413).json({error: 'Image must be between 1 byte and 10 MB.'});
+        return;
+      }
+
+      if (!matchesImageMagicBytes(imageBuffer, mimeType)) {
+        res.status(400).json({error: 'Uploaded file content does not match the declared image format.'});
+        return;
+      }
+
+      const fileName = sanitizeImageFileName(
+        typeof req.body?.fileName === 'string' ? req.body.fileName : 'photo',
+        mimeType,
+      );
+      const clientMediaId =
+        typeof req.body?.clientMediaId === 'string'
+          ? req.body.clientMediaId.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 100)
+          : '';
+      const dateTakenRaw =
+        typeof req.body?.dateTaken === 'string' ? req.body.dateTaken.trim().slice(0, 40) : '';
+      const dateTaken = Number.isNaN(Date.parse(dateTakenRaw))
+        ? new Date().toISOString()
+        : new Date(dateTakenRaw).toISOString();
+      const sha256Hash = crypto.createHash('sha256').update(imageBuffer).digest('hex');
+      const shortHash = sha256Hash.slice(0, 12);
+
+      try {
+        const result = await enqueueForCloudUser(userKey, async () => {
+          const index = await loadCloudPhotoIndex();
+          const existing = index.records.find(
+            (item) =>
+              item.userKey === userKey &&
+              (item.hash === sha256Hash || (clientMediaId && item.clientMediaId === clientMediaId)),
+          );
+          if (existing) {
+            return {record: existing, duplicate: true};
+          }
+
+          const nextSerial = (index.counters[userKey] || 0) + 1;
+          const serialLabel = `#${String(nextSerial).padStart(3, '0')}`;
+          const maskedUser = maskUserDisplay(rawUserId);
+          const dateLabel = dateTaken.slice(0, 10);
+          const caption = `[${maskedUser} | ${serialLabel} | ${dateLabel} | ${shortHash}]`;
+
+          const tgUploaded = await sendImageToTelegram({
+            botToken: config.botToken,
+            chatId: config.chatId,
+            imageBuffer,
+            fileName: `${serialLabel.replace('#', 'S')}_${fileName}`,
+            mimeType,
+            caption,
+          });
+
+          const record: CloudPhotoRecord = {
+            id: crypto.randomUUID(),
+            userKey,
+            userDisplay: maskedUser,
+            serial: nextSerial,
+            serialLabel,
+            hash: sha256Hash,
+            clientMediaId,
+            fileName,
+            mimeType,
+            sizeBytes: imageBuffer.length,
+            dateTaken,
+            uploadedAt: new Date().toISOString(),
+            telegramFileId: tgUploaded.fileId,
+            telegramMessageId: tgUploaded.messageId,
+          };
+
+          index.counters[userKey] = nextSerial;
+          index.records.push(record);
+          await saveCloudPhotoIndex(index);
+          return {record, duplicate: false};
+        });
+
+        res.status(result.duplicate ? 200 : 201).json({
+          duplicate: result.duplicate,
+          photo: {
+            id: result.record.id,
+            serial: result.record.serial,
+            serialLabel: result.record.serialLabel,
+            hash: result.record.hash.slice(0, 12),
+            fileName: result.record.fileName,
+            mimeType: result.record.mimeType,
+            sizeBytes: result.record.sizeBytes,
+            dateTaken: result.record.dateTaken,
+            uploadedAt: result.record.uploadedAt,
+            previewUrl: signCloudPhotoStreamUrl(result.record.id, result.record.userKey),
+          },
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Cloud backup failed.';
+        res.status(502).json({error: message});
+      }
+    },
+  );
+
   app.use(express.json({limit: '32kb'}));
+
+  app.get('/api/cloud-photos/config', (_req: Request, res: Response) => {
+    const config = getTelegramBackupConfig();
+    res.json({configured: config.configured});
+  });
+
+  app.get('/api/cloud-photos/health', async (_req: Request, res: Response) => {
+    const config = getTelegramBackupConfig();
+    if (!config.configured) {
+      res.json({
+        configured: false,
+        botOk: false,
+        chatOk: false,
+        chatIsNumericPrivateId: false,
+        error: 'TELEGRAM_BOT_TOKEN or TELEGRAM_STORAGE_CHAT_ID is not set.',
+      });
+      return;
+    }
+
+    const isNumericPrivateId = /^-100\d+$/.test(config.chatId);
+    const isPersonalNumericId = /^\d+$/.test(config.chatId);
+    const isPublicUsername = config.chatId.startsWith('@');
+    let botOk = false;
+    let botUsername = '';
+    let chatOk = false;
+    let chatType = '';
+    let chatIsPrivate = false;
+    let botError = '';
+    let chatError = '';
+
+    try {
+      const meRes = await fetch(`https://api.telegram.org/bot${config.botToken}/getMe`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      const meJson = (await meRes.json().catch(() => null)) as {
+        ok?: boolean;
+        description?: string;
+        result?: {username?: string};
+      } | null;
+      if (meRes.ok && meJson?.ok) {
+        botOk = true;
+        botUsername = meJson.result?.username ? `@${meJson.result.username}` : '';
+      } else {
+        botError = meJson?.description || `HTTP ${meRes.status}`;
+      }
+    } catch {
+      botError = 'Could not reach Telegram API for getMe.';
+    }
+
+    if (botOk) {
+      try {
+        const chatRes = await fetch(
+          `https://api.telegram.org/bot${config.botToken}/getChat?chat_id=${encodeURIComponent(config.chatId)}`,
+          {signal: AbortSignal.timeout(10_000)},
+        );
+        const chatJson = (await chatRes.json().catch(() => null)) as {
+          ok?: boolean;
+          description?: string;
+          result?: {type?: string; username?: string};
+        } | null;
+        if (chatRes.ok && chatJson?.ok && chatJson.result) {
+          chatOk = true;
+          chatType = chatJson.result.type || '';
+          chatIsPrivate = !chatJson.result.username;
+        } else {
+          chatError = chatJson?.description || `HTTP ${chatRes.status}`;
+        }
+      } catch {
+        chatError = 'Could not reach Telegram API for getChat.';
+      }
+    }
+
+    res.json({
+      configured: true,
+      botOk,
+      botUsername,
+      chatOk,
+      chatType,
+      chatIsPrivate,
+      chatFormat: isNumericPrivateId
+        ? 'private_channel_id (-100...)'
+        : isPersonalNumericId
+          ? 'personal_chat_id'
+          : isPublicUsername
+            ? 'public_username (@...)'
+            : 'other',
+      botError: botError || null,
+      chatError: chatError || null,
+    });
+  });
+
+  app.get('/api/cloud-photos/list', async (req: Request, res: Response) => {
+    const rawUserId = typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
+    const userKey = normalizeCloudUserKey(rawUserId);
+    if (!userKey) {
+      res.status(400).json({error: 'Valid userId is required.'});
+      return;
+    }
+
+    const index = await loadCloudPhotoIndex();
+    const userRecords = index.records
+      .filter((r) => r.userKey === userKey)
+      .sort((a, b) => b.serial - a.serial);
+
+    res.json({
+      configured: getTelegramBackupConfig().configured,
+      totalCount: userRecords.length,
+      latestSerial: index.counters[userKey] || 0,
+      photos: userRecords.map((record) => ({
+        id: record.id,
+        serial: record.serial,
+        serialLabel: record.serialLabel,
+        hash: record.hash.slice(0, 12),
+        fileName: record.fileName,
+        mimeType: record.mimeType,
+        sizeBytes: record.sizeBytes,
+        dateTaken: record.dateTaken,
+        uploadedAt: record.uploadedAt,
+        previewUrl: signCloudPhotoStreamUrl(record.id, record.userKey),
+      })),
+    });
+  });
+
+  app.get('/api/cloud-photos/:id/stream', async (req: Request, res: Response) => {
+    const recordId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const userKey = typeof req.query.user === 'string' ? req.query.user.trim() : '';
+    const expStr = typeof req.query.exp === 'string' ? req.query.exp.trim() : '';
+    const sigStr = typeof req.query.sig === 'string' ? req.query.sig.trim() : '';
+
+    if (!verifyCloudPhotoSignature(recordId, userKey, expStr, sigStr)) {
+      res.status(403).json({error: 'Invalid or expired photo link.'});
+      return;
+    }
+
+    const config = getTelegramBackupConfig();
+    if (!config.configured) {
+      res.status(503).json({error: 'Cloud storage is not configured.'});
+      return;
+    }
+
+    const index = await loadCloudPhotoIndex();
+    const record = index.records.find((item) => item.id === recordId && item.userKey === userKey);
+    if (!record) {
+      res.status(404).json({error: 'Photo not found.'});
+      return;
+    }
+
+    try {
+      const getFileUrl = `https://api.telegram.org/bot${config.botToken}/getFile?file_id=${encodeURIComponent(record.telegramFileId)}`;
+      const metaRes = await fetch(getFileUrl, {signal: AbortSignal.timeout(15_000)});
+      const metaJson = (await metaRes.json().catch(() => null)) as {
+        ok?: boolean;
+        result?: {file_path?: string};
+      } | null;
+      const filePath = metaJson?.result?.file_path || '';
+      if (!metaRes.ok || !metaJson?.ok || !filePath || filePath.includes('..')) {
+        res.status(404).json({error: 'Photo file is unavailable.'});
+        return;
+      }
+
+      const fileRes = await fetch(`https://api.telegram.org/file/bot${config.botToken}/${filePath}`, {
+        signal: AbortSignal.timeout(25_000),
+      });
+      if (!fileRes.ok || !fileRes.body) {
+        res.status(502).json({error: 'Could not retrieve photo from cloud storage.'});
+        return;
+      }
+
+      const safeMime = CLOUD_PHOTO_ALLOWED_MIMES.has(record.mimeType)
+        ? record.mimeType
+        : 'application/octet-stream';
+      res.setHeader('Content-Type', safeMime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      const arrayBuf = await fileRes.arrayBuffer();
+      res.send(Buffer.from(arrayBuf));
+    } catch {
+      res.status(502).json({error: 'Failed to stream photo.'});
+    }
+  });
 
   app.post('/api/process', async (req: Request, res: Response) => {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';

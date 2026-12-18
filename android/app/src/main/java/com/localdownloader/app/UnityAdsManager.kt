@@ -12,6 +12,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import com.unity3d.ads.IUnityAdsInitializationListener
 import com.unity3d.ads.IUnityAdsLoadListener
@@ -84,6 +85,25 @@ object UnityAdsManager {
     @Volatile
     private var pendingInterstitialReadyAction: (() -> Unit)? = null
 
+    @Volatile
+    private var lastLoadError: String = ""
+
+    @Volatile
+    private var interstitialRetryCount = 0
+
+    private val retryRunnable = Runnable {
+        if (!interstitialLoaded && !interstitialLoading) {
+            preloadInterstitial()
+        }
+    }
+
+    private fun scheduleInterstitialRetry() {
+        if (interstitialRetryCount >= 3) return
+        interstitialRetryCount += 1
+        mainHandler.removeCallbacks(retryRunnable)
+        mainHandler.postDelayed(retryRunnable, interstitialRetryCount * 5000L)
+    }
+
     fun init(context: Context) {
         val appCtx = context.applicationContext
         if (UnityAds.isInitialized) {
@@ -118,6 +138,7 @@ object UnityAdsManager {
                         message: String
                     ) {
                         isInitializing = false
+                        lastLoadError = "$error"
                         Log.w(TAG, "Unity Ads init failed ($error): $message")
                     }
                 }
@@ -150,6 +171,9 @@ object UnityAdsManager {
                         if (placementId == INTERSTITIAL_PLACEMENT_ID) {
                             interstitialLoading = false
                             interstitialLoaded = true
+                            interstitialRetryCount = 0
+                            lastLoadError = ""
+                            mainHandler.removeCallbacks(retryRunnable)
                             val cb = pendingInterstitialReadyAction
                             if (cb != null) {
                                 pendingInterstitialReadyAction = null
@@ -166,7 +190,9 @@ object UnityAdsManager {
                         if (placementId == INTERSTITIAL_PLACEMENT_ID) {
                             interstitialLoading = false
                             interstitialLoaded = false
+                            lastLoadError = "$error"
                             Log.w(TAG, "Interstitial failed to load ($error): $message")
+                            scheduleInterstitialRetry()
                         }
                     }
                 }
@@ -366,6 +392,14 @@ object UnityAdsManager {
                     }
                 }, 60L)
             } else {
+                val reason = if (lastLoadError.isNotBlank()) " ($lastLoadError)" else ""
+                activity.runOnUiThread {
+                    Toast.makeText(
+                        activity,
+                        "Unity ad not ready$reason — starting download.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
                 preloadInterstitial()
                 completeDownloadOnce()
             }

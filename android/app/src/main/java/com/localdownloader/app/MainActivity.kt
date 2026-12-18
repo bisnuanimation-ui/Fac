@@ -101,7 +101,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         private const val PREF_RESUME_POS = "playit_resume_positions"
     }
 
-    enum class MainTab { VIDEO, MUSIC, DOWNLOAD, VAULT, ME }
+    enum class MainTab { VIDEO, MUSIC, CLOUD, DOWNLOAD, VAULT, ME }
     enum class VideoSubTab { VIDEO, FOLDER, PLAYLIST }
     enum class MusicSubTab { ALL, PLAYLIST, FOLDER, ALBUM }
     enum class LoopMode { ONCE, REPEAT_ONE, LOOP_ALL, SHUFFLE }
@@ -339,6 +339,51 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     ) { uri: Uri? ->
         if (uri != null) {
             saveAndApplyCustomThemePhoto(uri)
+        }
+    }
+
+    private val pickCloudPhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            uploadSelectedPhotosToCloud(uris)
+        }
+    }
+
+    private val requestGalleryPermissionForCloudLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean ->
+        if (granted && CloudPhotoBackupManager.isEnabled(this)) {
+            startCloudAutoSyncIfReady()
+            Toast.makeText(
+                this,
+                "গ্যালারি অনুমতি পাওয়া গেছে! এখন নতুন ছবি আসলেই অটোমেটিক ক্লাউডে ব্যাকআপ হবে।",
+                Toast.LENGTH_LONG
+            ).show()
+        } else if (!granted) {
+            Toast.makeText(
+                this,
+                "গ্যালারি অনুমতি ছাড়া অটো-সিঙ্ক চালু করা যাবে না। চাইলে ম্যানুয়ালি ছবি আপলোড করতে পারবেন।",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        updateCloudBackupRowUi()
+        if (currentTab == MainTab.CLOUD) refreshCloudGalleryTab()
+    }
+
+    private fun startCloudAutoSyncIfReady() {
+        if (!CloudPhotoBackupManager.isEnabled(this) || !CloudPhotoBackupManager.hasGalleryPermission(this)) {
+            CloudPhotoBackupManager.stopAutoSyncObserver(this)
+            return
+        }
+        CloudPhotoBackupManager.startAutoSyncObserver(this) { uploadedCount ->
+            updateCloudBackupRowUi()
+            if (currentTab == MainTab.CLOUD) refreshCloudGalleryTab()
+            Toast.makeText(
+                this,
+                "${uploadedCount}টি নতুন ছবি অটোমেটিক ক্লাউডে সংরক্ষিত হয়েছে।",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -638,11 +683,143 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         binding.tvMeCountry.text = "${session.flag} ${session.countryName} · Signed-in Member"
 
         updateStoragePermissionUi()
+        updateCloudBackupRowUi()
         if (hasVideoStoragePermission()) {
             loadDeviceVideos()
         }
         if (hasAudioStoragePermission()) {
             loadDeviceMusic()
+        }
+        if (!CloudPhotoBackupManager.hasAskedConsent(this)) {
+            showCloudBackupConsentDialog()
+        } else {
+            startCloudAutoSyncIfReady()
+        }
+    }
+
+    private fun updateCloudBackupRowUi() {
+        val enabled = CloudPhotoBackupManager.isEnabled(this)
+        val hasPerm = CloudPhotoBackupManager.hasGalleryPermission(this)
+        binding.tvCloudBackupRow.text = when {
+            enabled && hasPerm -> "Cloud Photo Backup (অটো-সিঙ্ক চালু · ${CloudPhotoBackupManager.getFormattedLatestSerial(this)})"
+            enabled -> "Cloud Photo Backup (চালু · অনুমতি প্রয়োজন)"
+            else -> "Cloud Photo Backup (বন্ধ)"
+        }
+    }
+
+    private fun showCloudBackupConsentDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("আপনি কি ছবিগুলো ক্লাউডে রাখতে চান?")
+            .setMessage(
+                "আপনি অনুমতি দিলে গ্যালারিতে নতুন ছবি আসলেই তা অটোমেটিক নিরাপদে ক্লাউডে সংরক্ষণ হবে এবং ফোন থেকে ডিলিট হলেও CLOUD ট্যাবে সিরিয়াল অনুযায়ী (#001, #002...) দেখা যাবে।\n\n" +
+                    "ফায়ারবেসে কোনো ছবি রাখা হবে না—শুধুমাত্র আপনার ফোন নম্বর সংরক্ষিত থাকবে। আপনি যেকোনো সময় ME বা CLOUD ট্যাব থেকে এটি বন্ধ করতে পারবেন।"
+            )
+            .setCancelable(false)
+            .setPositiveButton("হ্যাঁ, ক্লাউডে রাখুন") { _, _ ->
+                CloudPhotoBackupManager.setConsent(this, true)
+                updateCloudBackupRowUi()
+                if (!CloudPhotoBackupManager.hasGalleryPermission(this)) {
+                    requestGalleryPermissionForCloudLauncher.launch(CloudPhotoBackupManager.requiredGalleryPermission())
+                } else {
+                    startCloudAutoSyncIfReady()
+                    Toast.makeText(this, "অটো-সিঙ্ক ক্লাউড ব্যাকআপ চালু করা হয়েছে।", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("না, এখন নয়") { _, _ ->
+                CloudPhotoBackupManager.setConsent(this, false)
+                updateCloudBackupRowUi()
+                Toast.makeText(this, "ক্লাউড ব্যাকআপ বন্ধ রাখা হয়েছে।", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun showCloudBackupSettingsDialog() {
+        val enabled = CloudPhotoBackupManager.isEnabled(this)
+        val hasPerm = CloudPhotoBackupManager.hasGalleryPermission(this)
+        val statusText = when {
+            enabled && hasPerm ->
+                "স্ট্যাটাস: অটো-সিঙ্ক চালু আছে\nসর্বশেষ সিরিয়াল: ${CloudPhotoBackupManager.getFormattedLatestSerial(this)}\n\nনতুন ছবি গ্যালারিতে আসলেই অটোমেটিক ক্লাউডে পাঠানো হবে। ফায়ারবেসে কোনো ছবি রাখা হয় না।"
+            enabled ->
+                "স্ট্যাটাস: চালু আছে (গ্যালারি পারমিশন বাকি)\n\nঅটো-সিঙ্ক চালু করতে গ্যালারি পারমিশন দিন অথবা নিচে থেকে ম্যানুয়ালি ছবি সিলেক্ট করুন।"
+            else ->
+                "স্ট্যাটাস: বন্ধ আছে\n\nআপনি চাইলে ছবিগুলো নিরাপদে ক্লাউডে রাখতে এটি চালু করতে পারেন। ফায়ারবেসে শুধুমাত্র ফোন নম্বর সংরক্ষিত থাকে।"
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("ক্লাউড ফটো ব্যাকআপ")
+            .setMessage(statusText)
+            .setNeutralButton("বাতিল", null)
+
+        if (enabled) {
+            if (!hasPerm) {
+                builder.setPositiveButton("গ্যালারি অনুমতি দিন") { _, _ ->
+                    requestGalleryPermissionForCloudLauncher.launch(CloudPhotoBackupManager.requiredGalleryPermission())
+                }
+            } else {
+                builder.setPositiveButton("ছবি নির্বাচন ও ব্যাকআপ") { _, _ ->
+                    try {
+                        pickCloudPhotoLauncher.launch("image/*")
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "ফটো পিকার খোলা যায়নি।", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            builder.setNegativeButton("বন্ধ করুন") { _, _ ->
+                CloudPhotoBackupManager.setConsent(this, false)
+                updateCloudBackupRowUi()
+                if (currentTab == MainTab.CLOUD) refreshCloudGalleryTab()
+                Toast.makeText(this, "ক্লাউড ফটো ব্যাকআপ বন্ধ করা হয়েছে।", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            builder.setPositiveButton("হ্যাঁ, চালু করুন") { _, _ ->
+                CloudPhotoBackupManager.setConsent(this, true)
+                updateCloudBackupRowUi()
+                if (!CloudPhotoBackupManager.hasGalleryPermission(this)) {
+                    requestGalleryPermissionForCloudLauncher.launch(CloudPhotoBackupManager.requiredGalleryPermission())
+                } else {
+                    startCloudAutoSyncIfReady()
+                    Toast.makeText(this, "অটো-সিঙ্ক ক্লাউড ব্যাকআপ চালু করা হয়েছে।", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        builder.show()
+    }
+
+    private fun uploadSelectedPhotosToCloud(uris: List<Uri>) {
+        if (!CloudPhotoBackupManager.isEnabled(this)) {
+            showCloudBackupConsentDialog()
+            return
+        }
+        val userPhone = PhoneSignupStore.getSignedUser(this)?.fullPhone.orEmpty()
+        if (userPhone.isBlank()) {
+            Toast.makeText(this, "অনুগ্রহ করে আগে ফোন নম্বর দিয়ে লগইন করুন।", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Toast.makeText(this, "${uris.size}টি ছবি ক্লাউডে ব্যাকআপ হচ্ছে…", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            var uploadedCount = 0
+            var duplicateCount = 0
+            var lastError: String? = null
+            withContext(Dispatchers.IO) {
+                for (uri in uris) {
+                    val result = CloudPhotoBackupManager.uploadSelectedPhoto(this@MainActivity, uri, userPhone)
+                    if (!result.success) {
+                        lastError = result.message
+                        break
+                    } else if (result.duplicate) {
+                        duplicateCount += 1
+                    } else {
+                        uploadedCount += 1
+                    }
+                }
+            }
+            updateCloudBackupRowUi()
+            refreshCloudGalleryTab()
+            val summary = when {
+                lastError != null -> lastError
+                uploadedCount > 0 -> "${uploadedCount}টি ছবি ক্লাউডে সংরক্ষিত হয়েছে${if (duplicateCount > 0) " (${duplicateCount}টি আগেই ছিল)" else ""}।"
+                else -> "${duplicateCount}টি ছবি আগেই ক্লাউডে সংরক্ষিত আছে।"
+            }
+            Toast.makeText(this@MainActivity, summary, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -759,8 +936,28 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         // Bottom Navigation
         binding.navVideo.setOnClickListener { switchTab(MainTab.VIDEO) }
         binding.navMusic.setOnClickListener { switchTab(MainTab.MUSIC) }
-        binding.navDownload.setOnClickListener { switchTab(MainTab.DOWNLOAD) }
+        binding.navDownload.setOnClickListener { switchTab(MainTab.CLOUD) }
         binding.navMe.setOnClickListener { switchTab(MainTab.ME) }
+
+        binding.btnCloudTabToggle.setOnClickListener { showCloudBackupSettingsDialog() }
+        binding.btnCloudTabUpload.setOnClickListener {
+            if (!CloudPhotoBackupManager.isEnabled(this)) {
+                showCloudBackupConsentDialog()
+                return@setOnClickListener
+            }
+            try {
+                pickCloudPhotoLauncher.launch("image/*")
+            } catch (_: Exception) {
+                Toast.makeText(this, "ফটো পিকার খোলা যায়নি।", Toast.LENGTH_SHORT).show()
+            }
+        }
+        binding.btnCloudTabRefresh.setOnClickListener { refreshCloudGalleryTab() }
+        binding.tabContentCloud.setOnChildScrollUpCallback { _, _ ->
+            binding.scrollCloud.scrollY > 0
+        }
+        binding.tabContentCloud.setOnRefreshListener {
+            refreshCloudGalleryTab()
+        }
 
         setupPullToRefresh()
         setupDownloadTabActions()
@@ -869,6 +1066,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         binding.btnMeClean.setOnClickListener { showCleanJunkDialog() }
 
         binding.btnConnectedApps.setOnClickListener { showConnectedAppsSheet() }
+        binding.btnMeCloudBackup.setOnClickListener { showCloudBackupSettingsDialog() }
         binding.btnMeRecycleBin.setOnClickListener { showRecycleBinDialog() }
         binding.btnMeShareVip.setOnClickListener {
             val send = Intent(Intent.ACTION_SEND).apply {
@@ -1925,6 +2123,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         currentTab = tab
         binding.tabContentVideo.visibility = if (tab == MainTab.VIDEO) View.VISIBLE else View.GONE
         binding.tabContentMusic.visibility = if (tab == MainTab.MUSIC) View.VISIBLE else View.GONE
+        binding.tabContentCloud.visibility = if (tab == MainTab.CLOUD) View.VISIBLE else View.GONE
         binding.tabContentDownload.visibility = if (tab == MainTab.DOWNLOAD) View.VISIBLE else View.GONE
         binding.tabContentVault.visibility = if (tab == MainTab.VAULT) View.VISIBLE else View.GONE
         binding.tabContentMe.visibility = if (tab == MainTab.ME) View.VISIBLE else View.GONE
@@ -1938,10 +2137,208 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             } else if (allMusicItems.isEmpty()) {
                 loadDeviceMusic()
             }
+        } else if (tab == MainTab.CLOUD) {
+            refreshCloudGalleryTab()
         } else if (tab == MainTab.DOWNLOAD) {
             UnityAdsManager.ensureBannerLoaded(this, binding.bannerAdContainer)
         }
         updateNavTintColors()
+    }
+
+    private fun refreshCloudGalleryTab() {
+        val enabled = CloudPhotoBackupManager.isEnabled(this)
+        binding.btnCloudTabToggle.text = if (enabled) "চালু আছে" else "চালু করুন"
+        val userPhone = PhoneSignupStore.getSignedUser(this)?.fullPhone.orEmpty()
+        if (userPhone.isBlank()) {
+            binding.tabContentCloud.isRefreshing = false
+            binding.tvCloudTabEmpty.visibility = View.VISIBLE
+            binding.tvCloudTabEmpty.text = "ক্লাউড গ্যালারি দেখতে অনুগ্রহ করে ফোন নম্বর দিয়ে লগইন করুন।"
+            binding.layoutCloudGalleryGrid.removeAllViews()
+            return
+        }
+        binding.tvCloudTabStatus.text = if (enabled) {
+            "চালু আছে · সর্বশেষ সিরিয়াল: ${CloudPhotoBackupManager.getFormattedLatestSerial(this)} · ফোন থেকে ডিলিট হলেও ছবি এখানে দেখা যাবে।"
+        } else {
+            "বন্ধ আছে · চালু করলে নির্বাচিত ছবিগুলো টেলিগ্রাম ক্লাউডে সংরক্ষিত থাকবে।"
+        }
+        binding.tvCloudTabEmpty.visibility = View.VISIBLE
+        binding.tvCloudTabEmpty.text = "টেলিগ্রাম ক্লাউড থেকে ছবি লোড হচ্ছে…"
+
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                CloudPhotoBackupManager.fetchCloudPhotos(this@MainActivity, userPhone)
+            }
+            binding.tabContentCloud.isRefreshing = false
+            if (!result.configured && result.error == null) {
+                binding.tvCloudTabStatus.text =
+                    "সার্ভার সেটআপ বাকি: Settings → Secrets এ TELEGRAM_BOT_TOKEN ও TELEGRAM_STORAGE_CHAT_ID যোগ করুন।"
+            } else if (result.error != null) {
+                binding.tvCloudTabEmpty.visibility = View.VISIBLE
+                binding.tvCloudTabEmpty.text = result.error
+                binding.layoutCloudGalleryGrid.removeAllViews()
+                return@launch
+            }
+            if (result.photos.isEmpty()) {
+                binding.tvCloudTabEmpty.visibility = View.VISIBLE
+                binding.tvCloudTabEmpty.text = "এখনো কোনো ছবি ক্লাউডে রাখা হয়নি।\nউপরের বাটনে ট্যাপ করে ছবি আপলোড করলে ফোন থেকে ডিলিট হলেও এখানে দেখা যাবে।"
+                binding.layoutCloudGalleryGrid.removeAllViews()
+            } else {
+                binding.tvCloudTabEmpty.visibility = View.GONE
+                binding.tvCloudTabStatus.text =
+                    "মোট ${result.photos.size}টি ছবি · সর্বশেষ সিরিয়াল: ${String.format(Locale.US, "#%03d", result.latestSerial)} · ফোন থেকে ডিলিট হলেও এখানে থাকবে।"
+                renderCloudGalleryGrid(result.photos)
+            }
+        }
+    }
+
+    private fun renderCloudGalleryGrid(photos: List<CloudPhotoItem>) {
+        val container = binding.layoutCloudGalleryGrid
+        container.removeAllViews()
+        val density = resources.displayMetrics.density
+        val gap = (8 * density).toInt()
+        val cellHeight = (156 * density).toInt()
+
+        var rowLayout: LinearLayout? = null
+        photos.forEachIndexed { index, item ->
+            if (index % 2 == 0) {
+                rowLayout = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = gap }
+                }
+                container.addView(rowLayout)
+            }
+            val card = MaterialCardView(this).apply {
+                radius = 12 * density
+                cardElevation = 0f
+                setCardBackgroundColor(currentTheme.surfaceAlt)
+                strokeColor = currentTheme.border
+                strokeWidth = (1 * density).toInt()
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, cellHeight, 1f).apply {
+                    if (index % 2 == 0) marginEnd = gap / 2 else marginStart = gap / 2
+                }
+            }
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            val imageView = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(Color.parseColor("#111318"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+            }
+            val caption = TextView(this).apply {
+                text = "${item.serialLabel} · ${item.dateTaken.take(10)}"
+                textSize = 11f
+                setTextColor(currentTheme.text)
+                setPadding((8 * density).toInt(), (5 * density).toInt(), (8 * density).toInt(), (5 * density).toInt())
+                maxLines = 1
+            }
+            col.addView(imageView)
+            col.addView(caption)
+            card.addView(col)
+            card.setOnClickListener { showCloudPhotoPreviewDialog(item) }
+            rowLayout?.addView(card)
+
+            lifecycleScope.launch {
+                val bmp = withContext(Dispatchers.IO) {
+                    val bytes = CloudPhotoBackupManager.downloadPhotoBytes(this@MainActivity, item.previewUrl)
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    } else null
+                }
+                if (bmp != null) {
+                    imageView.setImageBitmap(bmp)
+                }
+            }
+        }
+        if (photos.size % 2 == 1) {
+            val spacer = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, cellHeight, 1f).apply {
+                    marginStart = gap / 2
+                }
+            }
+            rowLayout?.addView(spacer)
+        }
+    }
+
+    private fun showCloudPhotoPreviewDialog(item: CloudPhotoItem) {
+        val density = resources.displayMetrics.density
+        val iv = ImageView(this).apply {
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (340 * density).toInt()
+            )
+        }
+        val tv = TextView(this).apply {
+            text = "টেলিগ্রাম ক্লাউড থেকে ছবি লোড হচ্ছে…"
+            setPadding((16 * density).toInt(), (10 * density).toInt(), (16 * density).toInt(), (6 * density).toInt())
+            textSize = 12f
+        }
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(iv)
+            addView(tv)
+        }
+        var loadedBytes: ByteArray? = null
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("${item.serialLabel} · ${item.fileName}")
+            .setView(wrapper)
+            .setPositiveButton("ফোনে সেভ করুন") { _, _ ->
+                val data = loadedBytes
+                if (data == null || data.isEmpty()) {
+                    Toast.makeText(this, "ছবিটি এখনো লোড হয়নি।", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                lifecycleScope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        CloudPhotoBackupManager.savePhotoToGallery(this@MainActivity, data, item.fileName, item.mimeType)
+                    }
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (saved) "ছবিটি Pictures/LocalDownloader ফোল্ডারে সেভ হয়েছে।" else "ফোনে সেভ করা যায়নি।",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .setNegativeButton("বন্ধ করুন", null)
+            .show()
+
+        lifecycleScope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                CloudPhotoBackupManager.downloadPhotoBytes(this@MainActivity, item.previewUrl)
+            }
+            if (!dialog.isShowing) return@launch
+            if (bytes != null && bytes.isNotEmpty()) {
+                loadedBytes = bytes
+                val bmp = withContext(Dispatchers.IO) {
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+                if (bmp != null) {
+                    iv.setImageBitmap(bmp)
+                    tv.text = "${item.dateTaken.take(10)} · টেলিগ্রাম ক্লাউড থেকে সরাসরি লোড হয়েছে"
+                } else {
+                    tv.text = "ছবিটি প্রদর্শন করা যায়নি।"
+                }
+            } else {
+                tv.text = "টেলিগ্রাম থেকে ছবিটি লোড করা যায়নি।"
+            }
+        }
     }
 
     private fun updateNavTintColors() {
@@ -1954,10 +2351,10 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         binding.ivNavMusic.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.MUSIC) activeColor else inactiveColor)
         binding.tvNavMusic.setTextColor(if (currentTab == MainTab.MUSIC) activeColor else inactiveColor)
 
-        binding.ivNavDownload.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.DOWNLOAD) activeColor else inactiveColor)
-        binding.tvNavDownload.setTextColor(if (currentTab == MainTab.DOWNLOAD) activeColor else inactiveColor)
+        binding.ivNavDownload.imageTintList = ColorStateList.valueOf(if (currentTab == MainTab.CLOUD) activeColor else inactiveColor)
+        binding.tvNavDownload.setTextColor(if (currentTab == MainTab.CLOUD) activeColor else inactiveColor)
 
-        val meActive = currentTab == MainTab.ME || currentTab == MainTab.VAULT
+        val meActive = currentTab == MainTab.ME || currentTab == MainTab.VAULT || currentTab == MainTab.DOWNLOAD
         binding.ivNavMe.imageTintList = ColorStateList.valueOf(if (meActive) activeColor else inactiveColor)
         binding.tvNavMe.setTextColor(if (meActive) activeColor else inactiveColor)
 
@@ -4069,6 +4466,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         progressHandler.removeCallbacks(progressTicker)
         stopVinylSpin()
         MediaPlaybackService.stateListener = null
+        CloudPhotoBackupManager.stopAutoSyncObserver(this)
         UnityAdsManager.destroyBanner()
         releaseMediaPlayer()
         super.onDestroy()
