@@ -188,6 +188,10 @@ const VAULT_PIN_KEY = 'local_downloader_vault_pin_v1';
 const RECENT_IDS_KEY = 'local_downloader_recent_ids_v1';
 const FAVORITES_KEY = 'local_downloader_favorites_v1';
 const RESUME_POS_KEY = 'local_downloader_resume_v1';
+const UNITY_DOWNLOAD_COUNT_KEY = 'local_downloader_unity_download_count_v1';
+const UNITY_GAME_ID = '800541854';
+const UNITY_TEST_MODE = true;
+const UNITY_PRE_AD_SECONDS = 3;
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const EQ_PRESETS = ['Normal', 'Bass Boost', 'Pop', 'Rock', 'Vocal'] as const;
 
@@ -576,6 +580,28 @@ export default function App() {
   const [adminFilter, setAdminFilter] = useState('');
   const [secretTapCount, setSecretTapCount] = useState(0);
 
+  // Unity Ads Mirror State (matches Android UnityAdsManager: 1st download free, every 2nd shows 3s countdown + X + Interstitial)
+  const [unityDownloadCount, setUnityDownloadCount] = useState<number>(() => {
+    try {
+      const n = Number.parseInt(window.localStorage.getItem(UNITY_DOWNLOAD_COUNT_KEY) || '0', 10);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [adGatePhase, setAdGatePhase] = useState<'idle' | 'countdown' | 'interstitial' | 'rewarded'>('idle');
+  const [adCountdownSec, setAdCountdownSec] = useState<number>(UNITY_PRE_AD_SECONDS);
+  const [interstitialSkipSec, setInterstitialSkipSec] = useState<number>(3);
+  const [pendingAdDownload, setPendingAdDownload] = useState<{
+    opt: {url: string; format: string; label: string; audioUrl?: string};
+    kind: 'video' | 'audio';
+  } | null>(null);
+  const [latestApkRelease, setLatestApkRelease] = useState<{
+    versionLabel: string;
+    apkUrl: string;
+  } | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+
   const currentItem = currentIndex >= 0 ? items[currentIndex] ?? null : null;
 
   useEffect(() => {
@@ -620,6 +646,29 @@ export default function App() {
     const t = window.setTimeout(() => setStatusToast(null), 3500);
     return () => window.clearTimeout(t);
   }, [statusToast]);
+
+  // Check latest Android APK release for matching in-app update banner
+  useEffect(() => {
+    let active = true;
+    fetch('https://api.github.com/repos/bisnuanimation-ui/Fac/releases/latest', {
+      headers: {Accept: 'application/vnd.github+json'},
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: {tag_name?: string; assets?: Array<{name?: string; browser_download_url?: string}>} | null) => {
+        if (!active || !data) return;
+        const apkAsset = data.assets?.find((a) => (a.name || '').toLowerCase().endsWith('.apk'));
+        if (apkAsset?.browser_download_url) {
+          setLatestApkRelease({
+            versionLabel: data.tag_name || 'Latest',
+            apkUrl: apkAsset.browser_download_url,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => setStatusToast(msg), []);
 
@@ -1180,30 +1229,109 @@ export default function App() {
     }
   }
 
+  const executeActualDownload = useCallback(
+    (
+      opt: {url: string; format: string; label: string; audioUrl?: string},
+      kind: 'video' | 'audio' = 'video',
+    ) => {
+      if (!downloadProcessResult) return;
+      const params = new URLSearchParams({
+        url: opt.url,
+        name: downloadProcessResult.title,
+        kind,
+        referer: downloadProcessResult.pageUrl,
+      });
+      if (kind === 'audio') {
+        params.set('targetFormat', 'mp3');
+      }
+      if (opt.audioUrl && kind === 'video') {
+        params.set('audioUrl', opt.audioUrl);
+      }
+      const anchor = document.createElement('a');
+      anchor.href = `/api/download?${params.toString()}`;
+      anchor.download = `${downloadProcessResult.title}.${kind === 'audio' ? 'mp3' : 'mp4'}`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      showToast(`Starting ${kind === 'audio' ? 'MP3 Audio' : opt.label} download...`);
+    },
+    [downloadProcessResult, showToast],
+  );
+
+  // Unity Ads Pre-Download Countdown Timer (1-5s with X cancel button, then BP_Interstitial_Android)
+  useEffect(() => {
+    if (adGatePhase !== 'countdown') return;
+    const timer = window.setInterval(() => {
+      setAdCountdownSec((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(timer);
+          setInterstitialSkipSec(3);
+          setAdGatePhase('interstitial');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [adGatePhase]);
+
+  // Unity Ads Interstitial / Rewarded Test Ad Skip Timer
+  useEffect(() => {
+    if (adGatePhase !== 'interstitial' && adGatePhase !== 'rewarded') return;
+    if (interstitialSkipSec <= 0) return;
+    const timer = window.setTimeout(() => {
+      setInterstitialSkipSec((s) => Math.max(0, s - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [adGatePhase, interstitialSkipSec]);
+
+  function handleCancelAdGate() {
+    setAdGatePhase('idle');
+    setPendingAdDownload(null);
+    showToast('Download cancelled.');
+  }
+
+  function handleCompleteAdGate() {
+    const queued = pendingAdDownload;
+    setAdGatePhase('idle');
+    setPendingAdDownload(null);
+    if (queued) {
+      executeActualDownload(queued.opt, queued.kind);
+    }
+  }
+
   function handleTriggerDownloadOption(
     opt: {url: string; format: string; label: string; audioUrl?: string},
     kind: 'video' | 'audio' = 'video',
   ) {
     if (!downloadProcessResult) return;
-    const params = new URLSearchParams({
-      url: opt.url,
-      name: downloadProcessResult.title,
-      kind,
-      referer: downloadProcessResult.pageUrl,
-    });
-    if (kind === 'audio') {
-      params.set('targetFormat', 'mp3');
+    const nextCount = unityDownloadCount + 1;
+    setUnityDownloadCount(nextCount);
+    try {
+      window.localStorage.setItem(UNITY_DOWNLOAD_COUNT_KEY, String(nextCount));
+    } catch {
+      // Ignore
     }
-    if (opt.audioUrl && kind === 'video') {
-      params.set('audioUrl', opt.audioUrl);
+
+    // Rule: 1st download has no ad; every 2nd download (2, 4, 6...) triggers 1-5s X countdown + Interstitial flow
+    if (nextCount >= 2 && nextCount % 2 === 0) {
+      setPendingAdDownload({opt, kind});
+      setAdCountdownSec(UNITY_PRE_AD_SECONDS);
+      setAdGatePhase('countdown');
+      return;
     }
-    const anchor = document.createElement('a');
-    anchor.href = `/api/download?${params.toString()}`;
-    anchor.download = `${downloadProcessResult.title}.${kind === 'audio' ? 'mp3' : 'mp4'}`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    showToast(`Starting ${kind === 'audio' ? 'MP3 Audio' : opt.label} download...`);
+
+    executeActualDownload(opt, kind);
+  }
+
+  function handleTriggerRewardedDownload(
+    opt: {url: string; format: string; label: string; audioUrl?: string},
+    kind: 'video' | 'audio' = 'video',
+  ) {
+    if (!downloadProcessResult) return;
+    setPendingAdDownload({opt, kind});
+    setInterstitialSkipSec(4);
+    setAdGatePhase('rewarded');
   }
 
   async function handleVaultFileAdd(e: ChangeEvent<HTMLInputElement>) {
@@ -1760,6 +1888,47 @@ export default function App() {
           <span className="text-[19px] font-bold tracking-tight truncate">local downloader</span>
         </div>
       </header>
+
+      {/* In-App Update Notification Banner (mirrors Android cardUpdateBanner) */}
+      {latestApkRelease && !updateBannerDismissed && (
+        <div className="w-full max-w-[960px] mx-auto px-4 mb-2">
+          <div
+            style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+            className="rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Bell style={{color: theme.accent}} className="w-4 h-4 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[13px] font-semibold truncate">
+                  Android APK Ready ({latestApkRelease.versionLabel})
+                </p>
+                <p style={{color: theme.muted}} className="text-[11px] truncate">
+                  Tap Update to download the latest build
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <a
+                href={latestApkRelease.apkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{backgroundColor: theme.accent, color: theme.accentText}}
+                className="min-h-[34px] px-3 rounded-lg text-[12px] font-bold flex items-center whitespace-nowrap"
+              >
+                Update
+              </a>
+              <button
+                type="button"
+                onClick={() => setUpdateBannerDismissed(true)}
+                aria-label="Dismiss update notice"
+                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4 opacity-70" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: VIDEO */}
       {bottomTab === 'video' && (
@@ -2356,18 +2525,63 @@ export default function App() {
                 ))}
 
                 {downloadProcessResult.options[0] && (
-                  <button
-                    type="button"
-                    onClick={() => handleTriggerDownloadOption(downloadProcessResult.options[0], 'audio')}
-                    style={{borderColor: theme.accent, color: theme.accent}}
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer"
-                  >
-                    <Music className="w-4 h-4" /> Extract MP3 Audio
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerDownloadOption(downloadProcessResult.options[0], 'audio')}
+                      style={{borderColor: theme.accent, color: theme.accent}}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer"
+                    >
+                      <Music className="w-4 h-4" /> Extract MP3 Audio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerRewardedDownload(downloadProcessResult.options[0], 'video')}
+                      style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer"
+                    >
+                      <Play style={{color: theme.accent}} className="w-4 h-4" /> Priority Download (Rewarded Ad)
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
           )}
+
+          {/* Unity Banner Ad Container (mirrors Android BP_Banner_Android 320x50 below download card) */}
+          <div className="mt-1 flex flex-col items-center">
+            <button
+              type="button"
+              onClick={() => {
+                if (downloadProcessResult?.options[0]) {
+                  handleTriggerRewardedDownload(downloadProcessResult.options[0], 'video');
+                } else {
+                  showToast(`Unity Banner (${UNITY_TEST_MODE ? 'Test Mode' : 'Live'}) · ID ${UNITY_GAME_ID}`);
+                }
+              }}
+              style={{backgroundColor: theme.surface, borderColor: theme.border}}
+              className="w-full max-w-[320px] min-h-[54px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2.5 text-left cursor-pointer hover:opacity-95"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-[12px] font-semibold truncate">
+                  Sponsor Banner · local downloader
+                </p>
+                <p style={{color: theme.muted}} className="text-[10px] truncate tabular-nums">
+                  BP_Banner_Android · {UNITY_TEST_MODE ? 'Test Mode' : 'Live'} · Downloads: {unityDownloadCount}
+                </p>
+              </div>
+              <span
+                style={{backgroundColor: theme.accent, color: theme.accentText}}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0"
+              >
+                Open
+              </span>
+            </button>
+            <p style={{color: theme.muted}} className="mt-2 text-[11px] text-center tabular-nums">
+              1st download free · Ad countdown + ✕ check on every 2nd download (next:{' '}
+              {(unityDownloadCount + 1) >= 2 && (unityDownloadCount + 1) % 2 === 0 ? 'Ad flow' : 'Direct download'})
+            </p>
+          </div>
         </main>
       )}
 
@@ -2793,8 +3007,8 @@ export default function App() {
               className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
             >
               <div className="flex items-center gap-3">
-                <Info style={{color: theme.muted}} className="w-4 h-4" />
-                <span className="text-[14px] font-medium">Help &amp; Feedback</span>
+                <Info style={{color: '#3B82F6'}} className="w-4 h-4" />
+                <span className="text-[14px] font-medium">Help &amp; Feedback · Facebook</span>
               </div>
               <ChevronRight className="w-4 h-4 opacity-50" />
             </button>
@@ -3063,11 +3277,30 @@ export default function App() {
               if (loopMode === 'repeat1' && videoRef.current) {
                 videoRef.current.currentTime = 0;
                 void videoRef.current.play().catch(() => {});
-              } else if (loopMode === 'shuffle' && items.length > 1) {
-                const rand = Math.floor(Math.random() * items.length);
-                playAtIndex(rand, false, true);
-              } else if (loopMode === 'loopAll' && items.length > 1) {
-                playAtIndex((currentIndex + 1) % items.length, false, true);
+                return;
+              }
+              const isAudio = Boolean(currentItem?.isAudioOnly);
+              const queueIndices = items
+                .map((it, idx) => ({it, idx}))
+                .filter(({it}) => (isAudio ? it.isAudioOnly : !it.isAudioOnly))
+                .map(({idx}) => idx);
+
+              if (queueIndices.length <= 1) {
+                setIsPlaying(false);
+                return;
+              }
+              if (loopMode === 'shuffle') {
+                const others = queueIndices.filter((idx) => idx !== currentIndex);
+                const pick = others[Math.floor(Math.random() * others.length)] ?? queueIndices[0];
+                playAtIndex(pick, !isAudio && playerExpanded, true);
+                return;
+              }
+              const posInQueue = queueIndices.indexOf(currentIndex);
+              const nextQueuePos = posInQueue + 1;
+              if (nextQueuePos < queueIndices.length) {
+                playAtIndex(queueIndices[nextQueuePos], !isAudio && playerExpanded, true);
+              } else if (loopMode === 'loopAll') {
+                playAtIndex(queueIndices[0], !isAudio && playerExpanded, true);
               } else {
                 setIsPlaying(false);
               }
@@ -4015,6 +4248,111 @@ export default function App() {
               className="mt-3 w-full min-h-[44px] rounded-xl text-[14px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Unlock className="w-4 h-4" /> Open
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Unity Ads Pre-Download 1-5s Countdown Dialog (matches Android dialog_ad_countdown.xml) */}
+      {adGatePhase === 'countdown' && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="w-full max-w-[360px] rounded-[20px] border p-[18px] flex flex-col items-center text-center"
+          >
+            <div className="w-full flex items-center justify-between">
+              <h3 className="text-[16px] font-bold">Preparing Download</h3>
+              <button
+                type="button"
+                onClick={handleCancelAdGate}
+                aria-label="Close"
+                className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 w-[82px] h-[82px] rounded-full border-4 border-white/10 relative flex items-center justify-center">
+              <Loader2
+                style={{color: theme.accent}}
+                className="w-[82px] h-[82px] animate-spin absolute inset-0"
+              />
+              <span className="text-[22px] font-bold tabular-nums">{adCountdownSec}</span>
+            </div>
+
+            <p style={{color: theme.muted}} className="mt-3 text-[13px] tabular-nums">
+              Starting in {adCountdownSec}s… Tap ✕ to go back
+            </p>
+            <p style={{color: theme.muted}} className="mt-1.5 text-[11px] opacity-80">
+              A short sponsor message may appear before download begins.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Unity Interstitial / Rewarded Ad Stage (matches BP_Interstitial_Android / BP_Rewarded_Android) */}
+      {(adGatePhase === 'interstitial' || adGatePhase === 'rewarded') && (
+        <div className="fixed inset-0 z-50 bg-black/95 text-white flex flex-col justify-between p-5">
+          <div className="max-w-[520px] w-full mx-auto flex items-center justify-between">
+            <span className="text-[12px] text-[#9BA0A8]">
+              Unity Ads · {adGatePhase === 'rewarded' ? 'BP_Rewarded_Android' : 'BP_Interstitial_Android'} ·{' '}
+              {UNITY_TEST_MODE ? 'Test Mode' : 'Live'}
+            </span>
+            {interstitialSkipSec > 0 ? (
+              <span className="min-h-[40px] px-3 rounded-lg bg-white/10 text-[12px] font-semibold flex items-center tabular-nums">
+                Skip in {interstitialSkipSec}s
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={handleCompleteAdGate}
+                style={{backgroundColor: theme.accent, color: theme.accentText}}
+                className="min-h-[40px] px-3.5 rounded-lg text-[12px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" /> Close &amp; Download
+              </button>
+            )}
+          </div>
+
+          <div
+            style={{backgroundColor: theme.surface, borderColor: theme.border}}
+            className="max-w-[440px] w-full mx-auto rounded-2xl border p-6 text-center flex flex-col items-center gap-3"
+          >
+            <img
+              src={APP_LOGO_SRC}
+              alt="Unity Ads Test Preview"
+              className="w-16 h-16 rounded-2xl object-cover border border-white/10"
+            />
+            <h3 className="text-[18px] font-bold">
+              {adGatePhase === 'rewarded' ? 'Priority Download Reward' : 'Unity Test Interstitial Ad'}
+            </h3>
+            <p className="text-[13px] text-[#9BA0A8] leading-relaxed">
+              Game ID {UNITY_GAME_ID} · Inside the Android APK, this slot displays real Unity Ads before starting the queued download automatically.
+            </p>
+            <button
+              type="button"
+              disabled={interstitialSkipSec > 0}
+              onClick={handleCompleteAdGate}
+              style={
+                interstitialSkipSec > 0
+                  ? undefined
+                  : {backgroundColor: theme.accent, color: theme.accentText}
+              }
+              className="mt-2 w-full min-h-[46px] rounded-xl bg-white/10 text-[13px] font-bold disabled:opacity-50 cursor-pointer"
+            >
+              {interstitialSkipSec > 0
+                ? `Please wait ${interstitialSkipSec}s…`
+                : 'Continue to Download'}
+            </button>
+          </div>
+
+          <div className="max-w-[520px] w-full mx-auto flex justify-center">
+            <button
+              type="button"
+              onClick={handleCancelAdGate}
+              className="min-h-[40px] px-4 text-[12px] text-[#9BA0A8] hover:text-white cursor-pointer"
+            >
+              Cancel Download
             </button>
           </div>
         </div>

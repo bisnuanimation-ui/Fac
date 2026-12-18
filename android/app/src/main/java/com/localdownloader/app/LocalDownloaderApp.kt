@@ -81,6 +81,7 @@ class LocalDownloaderApp : Application() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        UpdateCheckWorker.schedule(applicationContext)
         registerForegroundReconnectResume()
         // Warm up engine off the main thread so app startup is instant and never ANRs
         Thread {

@@ -84,30 +84,42 @@ object RemoteConfigManager {
         if (settings.notificationId.isNotBlank() && settings.notificationMessage.isNotBlank()) {
             val lastId = prefs.getString(KEY_LAST_NOTIF_ID, "") ?: ""
             if (settings.notificationId != lastId) {
-                showNotification(
+                val posted = showNotification(
                     context = context,
                     notifId = REMOTE_NOTIF_ID,
                     title = settings.notificationTitle.ifBlank { "local downloader" },
                     message = settings.notificationMessage,
                     actionUrl = settings.notificationActionUrl
                 )
-                prefs.edit().putString(KEY_LAST_NOTIF_ID, settings.notificationId).apply()
+                if (posted) {
+                    prefs.edit().putString(KEY_LAST_NOTIF_ID, settings.notificationId).apply()
+                }
             }
         }
 
-        // 2. New version available notification (fires once per higher latest_version_code)
+        // 2. New version available notification (prefer real GitHub APK updater over default Telegram fallback)
         val installedVersion = getInstalledVersionCode(context)
         if (settings.latestVersionCode > installedVersion) {
-            val lastPromptedVersion = prefs.getLong(KEY_LAST_UPDATE_VERSION, 0L)
-            if (settings.latestVersionCode > lastPromptedVersion) {
-                showNotification(
-                    context = context,
-                    notifId = UPDATE_NOTIF_ID,
-                    title = "Update available",
-                    message = "A newer version of local downloader is ready. Tap to get it.",
-                    actionUrl = settings.updateUrl
-                )
-                prefs.edit().putLong(KEY_LAST_UPDATE_VERSION, settings.latestVersionCode).apply()
+            val hasCustomDirectUrl = settings.updateUrl.isNotBlank() &&
+                !settings.updateUrl.contains("t.me/", ignoreCase = true)
+            if (hasCustomDirectUrl) {
+                val lastPromptedVersion = prefs.getLong(KEY_LAST_UPDATE_VERSION, 0L)
+                if (settings.latestVersionCode > lastPromptedVersion) {
+                    val posted = showNotification(
+                        context = context,
+                        notifId = UPDATE_NOTIF_ID,
+                        title = "Update available",
+                        message = "A newer version of local downloader is ready. Tap to get it.",
+                        actionUrl = settings.updateUrl
+                    )
+                    if (posted) {
+                        prefs.edit().putLong(KEY_LAST_UPDATE_VERSION, settings.latestVersionCode).apply()
+                    }
+                }
+            } else {
+                Thread {
+                    AppUpdateManager.checkForUpdates(context.applicationContext)
+                }.start()
             }
         }
     }
@@ -118,7 +130,11 @@ object RemoteConfigManager {
         title: String,
         message: String,
         actionUrl: String
-    ) {
+    ): Boolean {
+        if (!AppUpdateManager.canPostNotifications(context)) {
+            return false
+        }
+
         val intent = if (actionUrl.startsWith("http://") || actionUrl.startsWith("https://")) {
             Intent(Intent.ACTION_VIEW, Uri.parse(actionUrl)).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -142,7 +158,7 @@ object RemoteConfigManager {
             null
         }
 
-        val notif = NotificationCompat.Builder(context, LocalDownloaderApp.DOWNLOAD_CHANNEL_ID)
+        val notif = NotificationCompat.Builder(context, LocalDownloaderApp.UPDATES_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_download_bubble)
             .setLargeIcon(logo)
             .setContentTitle(title)
@@ -150,12 +166,18 @@ object RemoteConfigManager {
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
 
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        manager?.notify(notifId, notif)
+        return try {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return false
+            manager.notify(notifId, notif)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
     }
 
     private fun getInstalledVersionCode(context: Context): Long {

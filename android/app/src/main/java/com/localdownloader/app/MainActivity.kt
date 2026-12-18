@@ -7,6 +7,7 @@ import android.app.Activity
 import android.app.PictureInPictureParams
 import android.app.RecoverableSecurityException
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
@@ -141,6 +142,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private var refreshYouTubeAccountRow: (() -> Unit)? = null
     private var testOverlayManager: FloatingButtonOverlayManager? = null
     private var isFetching = false
+    private var lastNotifPermissionGranted = false
 
     private val updateStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -266,6 +268,10 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         if (hasAudioStoragePermission()) {
             loadDeviceMusic()
         }
+        if (AppUpdateManager.canPostNotifications(this)) {
+            lastNotifPermissionGranted = true
+            checkAppUpdates(throttled = false)
+        }
     }
 
     private val overlayPermissionLauncher = registerForActivityResult(
@@ -379,6 +385,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             showMainApp(signedUser)
         }
 
+        lastNotifPermissionGranted = AppUpdateManager.canPostNotifications(this)
         loadRemoteConfig()
         refreshUpdateBannerFromCache()
         handleIncomingIntent(intent)
@@ -3682,12 +3689,25 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 "$packageName.fileprovider",
                 apkFile
             )
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            val viewInstallIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")
+                clipData = ClipData.newRawUri("APK", apkUri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             AppUpdateManager.dismissUpdateNotifications(this)
-            startActivity(installIntent)
+            try {
+                startActivity(viewInstallIntent)
+            } catch (_: Exception) {
+                @Suppress("DEPRECATION")
+                val fallbackInstallIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = apkUri
+                    clipData = ClipData.newRawUri("APK", apkUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                    putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                }
+                startActivity(fallbackInstallIntent)
+            }
         } catch (e: Exception) {
             AppUpdateManager.exportApkToDownloads(this, apkFile, versionLabel.ifBlank { "latest" })
             Toast.makeText(
@@ -3724,7 +3744,12 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 loadDeviceMusic()
             }
         }
-        if (pendingUpdateInfo == null) {
+        val notifNowGranted = AppUpdateManager.canPostNotifications(this)
+        val notifJustEnabled = !lastNotifPermissionGranted && notifNowGranted
+        lastNotifPermissionGranted = notifNowGranted
+        if (notifJustEnabled) {
+            checkAppUpdates(throttled = false)
+        } else if (pendingUpdateInfo == null) {
             refreshUpdateBannerFromCache()
             checkAppUpdates(throttled = true)
         }

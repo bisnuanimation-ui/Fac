@@ -1,5 +1,6 @@
 package com.localdownloader.app
 
+import android.Manifest
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ContentValues
@@ -14,6 +15,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -37,6 +39,11 @@ object AppUpdateManager {
         "https://api.github.com/repos/bisnuanimation-ui/Fac/releases/latest"
     private const val RELEASES_LIST_API =
         "https://api.github.com/repos/bisnuanimation-ui/Fac/releases?per_page=1"
+    private const val RELEASES_LATEST_WEB =
+        "https://github.com/bisnuanimation-ui/Fac/releases/latest"
+    private const val RELEASE_DOWNLOAD_BASE =
+        "https://github.com/bisnuanimation-ui/Fac/releases/download"
+    private const val RELEASE_APK_ASSET_NAME = "local-downloader.apk"
     private const val PREFS_NAME = "app_update_prefs"
     private const val KEY_LAST_NOTIFIED_VERSION = "last_notified_version_code"
     private const val KEY_READY_APK_VERSION = "ready_apk_version_code"
@@ -52,6 +59,13 @@ object AppUpdateManager {
     const val EXTRA_STATE = "extra_state"
     const val EXTRA_PROGRESS = "extra_progress"
     const val EXTRA_VERSION_CODE = "extra_version_code"
+    private val noRedirectHttpClient by lazy {
+        httpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
     const val EXTRA_VERSION_LABEL = "extra_version_label"
     const val EXTRA_APK_PATH = "extra_apk_path"
     const val EXTRA_ERROR_MESSAGE = "extra_error_message"
@@ -65,43 +79,131 @@ object AppUpdateManager {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    fun getUpdatesDir(context: Context): File {
+        return File(context.filesDir, "updates").apply { mkdirs() }
+    }
+
+    fun canPostNotifications(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+        return try {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     fun checkForUpdates(
         context: Context,
         onUpdateAvailable: ((UpdateInfo) -> Unit)? = null
-    ) {
-        try {
-            val releaseJson = fetchLatestReleaseJson() ?: return
-
-            val tagName = releaseJson.optString("tag_name", "").trim()
-            val releaseBody = releaseJson.optString("body", "")
-            val remoteVersion = parseVersionCode(releaseBody, tagName) ?: return
+    ): Boolean {
+        return try {
             val installedVersion = getInstalledVersionCode(context)
+            var reachedServer = false
+            var updateInfo: UpdateInfo? = null
 
-            if (remoteVersion <= installedVersion) {
-                clearReadyApkIfInstalled(context, installedVersion)
-                return
+            val releaseJson = fetchLatestReleaseJson()
+            if (releaseJson != null) {
+                reachedServer = true
+                val tagName = releaseJson.optString("tag_name", "").trim()
+                val releaseBody = releaseJson.optString("body", "")
+                val remoteVersion = parseVersionCode(releaseBody, tagName)
+                if (remoteVersion != null) {
+                    if (remoteVersion <= installedVersion) {
+                        clearReadyApkIfInstalled(context, installedVersion)
+                        return true
+                    }
+                    val apkUrl = findApkDownloadUrl(releaseJson)
+                    if (apkUrl != null) {
+                        updateInfo = UpdateInfo(
+                            versionCode = remoteVersion,
+                            versionLabel = tagName.ifBlank { "v$remoteVersion" },
+                            apkUrl = apkUrl
+                        )
+                    }
+                }
+            } else {
+                // Zero-API-quota fallback when shared carrier IPs hit GitHub REST rate limits (403/429)
+                val (webOk, webInfo) = fetchLatestViaWebRedirect(context, installedVersion)
+                reachedServer = webOk
+                updateInfo = webInfo
             }
 
-            val apkUrl = findApkDownloadUrl(releaseJson) ?: return
-            val label = tagName.ifBlank { "v$remoteVersion" }
-            val info = UpdateInfo(
-                versionCode = remoteVersion,
-                versionLabel = label,
-                apkUrl = apkUrl
-            )
+            val info = updateInfo ?: return reachedServer
 
             // Always notify the active UI so an in-app update banner/dialog can be shown
             onUpdateAvailable?.invoke(info)
 
-            // Also send the notification once per version (unless already downloaded)
+            // Send notification once per version ONLY if actually delivered to notification shade
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val lastNotified = prefs.getLong(KEY_LAST_NOTIFIED_VERSION, 0L)
-            if (remoteVersion > lastNotified && getReadyApkFile(context, remoteVersion) == null) {
-                showUpdateNotification(context, remoteVersion, label, apkUrl)
-                prefs.edit().putLong(KEY_LAST_NOTIFIED_VERSION, remoteVersion).apply()
+            if (info.versionCode > lastNotified && getReadyApkFile(context, info.versionCode) == null) {
+                val posted = showUpdateNotification(context, info.versionCode, info.versionLabel, info.apkUrl)
+                if (posted) {
+                    prefs.edit().putLong(KEY_LAST_NOTIFIED_VERSION, info.versionCode).apply()
+                }
             }
+            true
         } catch (e: Exception) {
             Log.w("AppUpdateManager", "Update check failed: ${e.message}")
+            false
+        }
+    }
+
+    private fun fetchLatestViaWebRedirect(
+        context: Context,
+        installedVersion: Long
+    ): Pair<Boolean, UpdateInfo?> {
+        return try {
+            val req = Request.Builder()
+                .url(RELEASES_LATEST_WEB)
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("User-Agent", "local-downloader-android")
+                .build()
+
+            noRedirectHttpClient.newCall(req).execute().use { res ->
+                val location = res.header("Location").orEmpty()
+                if (!location.contains("/releases/tag/")) {
+                    return Pair(res.isSuccessful, null)
+                }
+                val tagName = Uri.parse(location).lastPathSegment?.trim().orEmpty()
+                if (tagName.isBlank()) return Pair(true, null)
+
+                val remoteVersion = parseVersionCode("", tagName) ?: return Pair(true, null)
+                if (remoteVersion <= installedVersion) {
+                    clearReadyApkIfInstalled(context, installedVersion)
+                    return Pair(true, null)
+                }
+
+                val apkUrl = "$RELEASE_DOWNLOAD_BASE/$tagName/$RELEASE_APK_ASSET_NAME"
+                if (!verifyDownloadAssetAvailable(apkUrl)) {
+                    return Pair(true, null)
+                }
+                Pair(true, UpdateInfo(remoteVersion, tagName, apkUrl))
+            }
+        } catch (e: Exception) {
+            Log.w("AppUpdateManager", "Web redirect update check failed: ${e.message}")
+            Pair(false, null)
+        }
+    }
+
+    private fun verifyDownloadAssetAvailable(url: String): Boolean {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("Range", "bytes=0-0")
+                .header("User-Agent", "local-downloader-android")
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                res.isSuccessful || res.code == 206
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -122,15 +224,19 @@ object AppUpdateManager {
     }
 
     private fun fetchJsonString(url: String): String? {
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "local-downloader-android")
-            .build()
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "local-downloader-android")
+                .build()
 
-        httpClient.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return null
-            return res.body?.string()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return null
+                res.body?.string()
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -201,7 +307,13 @@ object AppUpdateManager {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val readyVer = prefs.getLong(KEY_READY_APK_VERSION, 0L)
         val path = prefs.getString(KEY_READY_APK_PATH, null).orEmpty()
-        val file = if (path.isNotBlank()) File(path) else File(File(context.cacheDir, "updates"), "local-downloader-update.apk")
+        val file = when {
+            path.isNotBlank() -> File(path)
+            else -> {
+                val persistent = File(getUpdatesDir(context), "local-downloader-update.apk")
+                if (persistent.exists()) persistent else File(File(context.cacheDir, "updates"), "local-downloader-update.apk")
+            }
+        }
         if (!file.exists() || file.length() < 512 * 1024L) return null
 
         val installedVer = getInstalledVersionCode(context)
@@ -444,9 +556,14 @@ object AppUpdateManager {
         versionCode: Long,
         versionLabel: String,
         apkUrl: String
-    ) {
+    ): Boolean {
+        if (!canPostNotifications(context)) {
+            return false
+        }
+
         // Route notification tap through MainActivity so download + install permission + APK installer run cleanly in foreground!
         val openAppAndDownloadIntent = Intent(context, MainActivity::class.java).apply {
+            action = "com.localdownloader.app.ACTION_START_UPDATE_$versionCode"
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_START_UPDATE_FROM_NOTIF, true)
             putExtra(EXTRA_START_UPDATE_URL, apkUrl)
@@ -467,33 +584,46 @@ object AppUpdateManager {
             null
         }
 
+        val messageText = "New version $versionLabel is ready. Tap Update Now to download and install."
         val notif = NotificationCompat.Builder(context, LocalDownloaderApp.UPDATES_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_download_bubble)
             .setLargeIcon(logo)
             .setContentTitle("Update available ($versionLabel)")
-            .setContentText("Tap Update Now to download and install the new version.")
+            .setContentText(messageText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(messageText))
             .setContentIntent(pendingIntent)
             .addAction(R.drawable.ic_download_bubble, "Update Now", pendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
             .build()
 
-        try {
+        return try {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            manager?.notify(UPDATE_PROMPT_NOTIF_ID, notif)
+                ?: return false
+            manager.notify(UPDATE_PROMPT_NOTIF_ID, notif)
+            true
         } catch (e: SecurityException) {
             Log.w("AppUpdateManager", "Notification permission missing: ${e.message}")
+            false
         }
     }
 
+    @Suppress("DEPRECATION")
     fun getInstalledVersionCode(context: Context): Long {
         return try {
-            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode
             } else {
-                @Suppress("DEPRECATION")
                 info.versionCode.toLong()
             }
         } catch (_: Exception) {

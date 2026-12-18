@@ -95,7 +95,7 @@ class AppUpdateService : Service() {
         )
 
         serviceScope.launch {
-            val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+            val updatesDir = AppUpdateManager.getUpdatesDir(applicationContext)
             val partFile = File(updatesDir, "local-downloader-update.apk.part")
             val apkFile = File(updatesDir, "local-downloader-update.apk")
             try {
@@ -139,7 +139,7 @@ class AppUpdateService : Service() {
                                             .setOngoing(true)
                                             .setSilent(true)
                                             .build()
-                                        manager?.notify(PROGRESS_NOTIF_ID, progressNotif)
+                                        safeNotify(manager, PROGRESS_NOTIF_ID, progressNotif)
                                         AppUpdateManager.sendUpdateStateBroadcast(
                                             context = applicationContext,
                                             state = "downloading",
@@ -183,6 +183,7 @@ class AppUpdateService : Service() {
 
                 // Always route through MainActivity so Android 10+ BAL rules and Unknown Apps permission prompt work smoothly
                 val openInstallerUiIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                    action = "com.localdownloader.app.ACTION_INSTALL_UPDATE_$resolvedVerCode"
                     setFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -201,6 +202,7 @@ class AppUpdateService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
 
+                val readyText = "Update $versionLabel is ready. Tap Install to update local downloader now."
                 val readyNotif = NotificationCompat.Builder(
                     this@AppUpdateService,
                     LocalDownloaderApp.UPDATES_CHANNEL_ID
@@ -208,13 +210,15 @@ class AppUpdateService : Service() {
                     .setSmallIcon(R.drawable.ic_download_bubble)
                     .setLargeIcon(logo)
                     .setContentTitle("Update ready ($versionLabel)")
-                    .setContentText("Tap Install to update local downloader now.")
+                    .setContentText(readyText)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(readyText))
                     .setContentIntent(installPendingIntent)
                     .addAction(R.drawable.ic_download_bubble, "Install", installPendingIntent)
                     .setAutoCancel(true)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .build()
-                manager?.notify(AppUpdateManager.INSTALL_READY_NOTIF_ID, readyNotif)
+                safeNotify(manager, AppUpdateManager.INSTALL_READY_NOTIF_ID, readyNotif)
 
                 AppUpdateManager.sendUpdateStateBroadcast(
                     context = applicationContext,
@@ -240,7 +244,7 @@ class AppUpdateService : Service() {
                     .setAutoCancel(true)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .build()
-                manager?.notify((System.currentTimeMillis() and 0xFFFF).toInt(), errNotif)
+                safeNotify(manager, (System.currentTimeMillis() and 0xFFFF).toInt(), errNotif)
 
                 AppUpdateManager.sendUpdateStateBroadcast(
                     context = applicationContext,
@@ -257,6 +261,18 @@ class AppUpdateService : Service() {
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun safeNotify(
+        manager: NotificationManager?,
+        id: Int,
+        notification: android.app.Notification
+    ) {
+        if (manager == null || !AppUpdateManager.canPostNotifications(applicationContext)) return
+        try {
+            manager.notify(id, notification)
+        } catch (_: SecurityException) {
+        }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
