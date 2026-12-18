@@ -29,10 +29,15 @@ object VideoFormatFetcher {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
     private val httpClient = OkHttpClient.Builder()
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        })
+        .connectionPool(okhttp3.ConnectionPool(12, 5, TimeUnit.MINUTES))
         .followRedirects(true)
         .followSslRedirects(true)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
     fun extractFirstUrl(raw: String): String {
@@ -46,12 +51,19 @@ object VideoFormatFetcher {
     }
 
     fun resolveRedirectUrl(rawUrl: String): String {
-        val isShortOrShare = rawUrl.contains("/share/", ignoreCase = true) ||
-            rawUrl.contains("fb.watch", ignoreCase = true) ||
-            rawUrl.contains("vm.tiktok.com", ignoreCase = true) ||
-            rawUrl.contains("vt.tiktok.com", ignoreCase = true) ||
-            rawUrl.contains("pin.it", ignoreCase = true) ||
-            rawUrl.contains("youtu.be", ignoreCase = true)
+        val lower = rawUrl.lowercase()
+        val isShortOrShare = lower.contains("/share/") ||
+            lower.contains("fb.watch") ||
+            lower.contains("vm.tiktok.com") ||
+            lower.contains("vt.tiktok.com") ||
+            lower.contains("pin.it") ||
+            lower.contains("youtu.be") ||
+            lower.contains("t.co/") ||
+            lower.contains("redd.it") ||
+            lower.contains("dai.ly") ||
+            lower.contains("snapchat.com/t/") ||
+            lower.contains("bit.ly") ||
+            lower.contains("tinyurl.com")
 
         if (!isShortOrShare) return rawUrl
 
@@ -72,6 +84,7 @@ object VideoFormatFetcher {
                     finalUrl.contains("/watch") ||
                     finalUrl.contains("/videos/") ||
                     finalUrl.contains("/p/") ||
+                    finalUrl.contains("/status/") ||
                     finalUrl.contains("youtube.com/watch")
                 ) {
                     return finalUrl

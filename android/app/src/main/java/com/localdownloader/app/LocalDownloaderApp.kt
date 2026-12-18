@@ -1,13 +1,18 @@
 package com.localdownloader.app
 
+import android.app.Activity
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
+import android.os.Bundle
 import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
+import java.util.concurrent.atomic.AtomicInteger
 
 class LocalDownloaderApp : Application() {
 
@@ -52,7 +57,6 @@ class LocalDownloaderApp : Application() {
                     FFmpeg.getInstance().init(appCtx)
                     ffmpegInitialized = true
                 } catch (_: Throwable) {
-                    // Continue with yt-dlp even if FFmpeg fails to initialize on this device
                 }
             }
 
@@ -62,7 +66,6 @@ class LocalDownloaderApp : Application() {
                     Aria2c.getInstance().init(appCtx)
                     aria2cInitialized = true
                 } catch (_: Throwable) {
-                    // Gracefully fall back to native yt-dlp downloader
                 }
             }
 
@@ -73,13 +76,49 @@ class LocalDownloaderApp : Application() {
         fun isAria2cReady(): Boolean = aria2cInitialized
     }
 
+    private val foregroundActivities = AtomicInteger(0)
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        registerForegroundReconnectResume()
         // Warm up engine off the main thread so app startup is instant and never ANRs
         Thread {
             ensureEngineReady(applicationContext)
         }.start()
+    }
+
+    private fun registerForegroundReconnectResume() {
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                foregroundActivities.incrementAndGet()
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                val cur = foregroundActivities.decrementAndGet()
+                if (cur < 0) foregroundActivities.set(0)
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+                cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (foregroundActivities.get() > 0) {
+                            DownloadService.resumeAllPendingIfOnline(applicationContext)
+                        }
+                    }
+                })
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun createNotificationChannel() {

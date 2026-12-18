@@ -3,6 +3,7 @@ package com.localdownloader.app
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 data class DownloadHistoryItem(
@@ -25,11 +26,28 @@ data class ActiveDownloadItem(
     val startedAtMs: Long
 )
 
+data class PendingResumeJob(
+    val jobKey: String,
+    val url: String,
+    val formatSelector: String,
+    val isAudio: Boolean,
+    val ext: String,
+    val audioQuality: String?,
+    val formatLabel: String,
+    val title: String,
+    val percent: Int,
+    val statusMessage: String,
+    val pausedOffline: Boolean,
+    val updatedAtMs: Long
+)
+
 object DownloadHistoryManager {
 
     private const val PREFS_NAME = "local_downloader_history_prefs"
     private const val KEY_ITEMS = "history_items_json"
+    private const val KEY_PENDING_RESUMES = "pending_resumes_json"
     private const val MAX_ITEMS = 100
+    private const val MAX_PENDING = 20
 
     private val activeDownloads = ConcurrentHashMap<String, ActiveDownloadItem>()
 
@@ -38,6 +56,17 @@ object DownloadHistoryManager {
 
     fun setProgressListener(listener: (() -> Unit)?) {
         progressListener = listener
+    }
+
+    fun computeJobKey(
+        url: String,
+        formatSelector: String,
+        isAudio: Boolean,
+        ext: String
+    ): String {
+        val raw = "${url.trim()}|${formatSelector.trim()}|$isAudio|${ext.lowercase()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(24)
     }
 
     fun upsertActive(
@@ -66,8 +95,86 @@ object DownloadHistoryManager {
         progressListener?.invoke()
     }
 
+    fun isJobActive(jobKey: String): Boolean = activeDownloads.containsKey(jobKey)
+
     fun getActiveList(): List<ActiveDownloadItem> {
         return activeDownloads.values.sortedByDescending { it.startedAtMs }
+    }
+
+    @Synchronized
+    fun getPendingResumes(context: Context): List<PendingResumeJob> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_PENDING_RESUMES, "[]") ?: "[]"
+        val result = mutableListOf<PendingResumeJob>()
+        try {
+            val array = JSONArray(raw)
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val key = obj.optString("jobKey")
+                val url = obj.optString("url")
+                if (key.isBlank() || url.isBlank()) continue
+                result.add(
+                    PendingResumeJob(
+                        jobKey = key,
+                        url = url,
+                        formatSelector = obj.optString("formatSelector"),
+                        isAudio = obj.optBoolean("isAudio", false),
+                        ext = obj.optString("ext", "mp4"),
+                        audioQuality = obj.optString("audioQuality").takeIf { it.isNotBlank() },
+                        formatLabel = obj.optString("formatLabel", "Video"),
+                        title = obj.optString("title", url),
+                        percent = obj.optInt("percent", 0).coerceIn(0, 99),
+                        statusMessage = obj.optString("statusMessage", "Paused"),
+                        pausedOffline = obj.optBoolean("pausedOffline", true),
+                        updatedAtMs = obj.optLong("updatedAtMs", 0L)
+                    )
+                )
+            }
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return result.sortedByDescending { it.updatedAtMs }
+    }
+
+    @Synchronized
+    fun savePendingResume(context: Context, job: PendingResumeJob) {
+        val list = getPendingResumes(context).filter { it.jobKey != job.jobKey }.toMutableList()
+        list.add(0, job)
+        persistPendingResumes(context, list.take(MAX_PENDING))
+        progressListener?.invoke()
+    }
+
+    @Synchronized
+    fun removePendingResume(context: Context, jobKey: String) {
+        val list = getPendingResumes(context).filter { it.jobKey != jobKey }
+        persistPendingResumes(context, list)
+        progressListener?.invoke()
+    }
+
+    private fun persistPendingResumes(context: Context, list: List<PendingResumeJob>) {
+        val array = JSONArray()
+        for (job in list) {
+            array.put(
+                JSONObject().apply {
+                    put("jobKey", job.jobKey)
+                    put("url", job.url)
+                    put("formatSelector", job.formatSelector)
+                    put("isAudio", job.isAudio)
+                    put("ext", job.ext)
+                    put("audioQuality", job.audioQuality ?: "")
+                    put("formatLabel", job.formatLabel)
+                    put("title", job.title)
+                    put("percent", job.percent)
+                    put("statusMessage", job.statusMessage)
+                    put("pausedOffline", job.pausedOffline)
+                    put("updatedAtMs", job.updatedAtMs)
+                }
+            )
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PENDING_RESUMES, array.toString())
+            .apply()
     }
 
     fun getAll(context: Context): List<DownloadHistoryItem> {

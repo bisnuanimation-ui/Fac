@@ -3,17 +3,28 @@ package com.localdownloader.app
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 object VideoDownloadEngine {
 
@@ -24,7 +35,11 @@ object VideoDownloadEngine {
     private var ytdlpForceUpdated = false
 
     private val httpClient = OkHttpClient.Builder()
-        .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        })
+        .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
         .followRedirects(true)
         .followSslRedirects(true)
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -36,7 +51,8 @@ object VideoDownloadEngine {
         val formatSelector: String,
         val isAudio: Boolean,
         val ext: String,
-        val audioQuality: String? = null
+        val audioQuality: String? = null,
+        val jobKey: String? = null
     )
 
     data class SavedMediaResult(
@@ -46,8 +62,62 @@ object VideoDownloadEngine {
 
     private data class AttemptResult(
         val file: File?,
-        val errorSummary: String? = null
+        val errorSummary: String? = null,
+        val isNetworkError: Boolean = false
     )
+
+    fun isNetworkConnected(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val net = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(net) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    fun isOfflineOrNetworkMessage(context: Context, errorMsg: String?): Boolean {
+        if (!isNetworkConnected(context)) return true
+        val lower = errorMsg.orEmpty().lowercase()
+        return lower.contains("unable to resolve host") ||
+            lower.contains("unknownhostexception") ||
+            lower.contains("temporary failure in name resolution") ||
+            lower.contains("failed to connect") ||
+            lower.contains("connection reset") ||
+            lower.contains("connection aborted") ||
+            lower.contains("broken pipe") ||
+            lower.contains("network is unreachable") ||
+            lower.contains("no address associated") ||
+            lower.contains("timed out") ||
+            lower.contains("timeout") ||
+            lower.contains("eofexception") ||
+            lower.contains("socket")
+    }
+
+    fun getJobDirectory(context: Context, jobKey: String): File {
+        val safeKey = jobKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32)
+            .ifBlank { "job_${System.currentTimeMillis()}" }
+        return File(File(context.filesDir, "resumable_jobs"), safeKey).apply { mkdirs() }
+    }
+
+    fun deleteJobCache(context: Context, jobKey: String) {
+        try {
+            val dir = File(File(context.filesDir, "resumable_jobs"), jobKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32))
+            if (dir.exists()) dir.deleteRecursively()
+        } catch (_: Exception) {
+        }
+    }
 
     fun executeDownload(
         context: Context,
@@ -60,18 +130,32 @@ object VideoDownloadEngine {
         spec: DownloadRequestSpec,
         onProgress: (percent: Int, message: String) -> Unit
     ): SavedMediaResult {
-        val tempDir = File(context.cacheDir, "ld_tmp_${System.currentTimeMillis()}").apply {
-            mkdirs()
-        }
+        val jobKey = spec.jobKey ?: DownloadHistoryManager.computeJobKey(
+            spec.url,
+            spec.formatSelector,
+            spec.isAudio,
+            spec.ext
+        )
+        val tempDir = getJobDirectory(context, jobKey)
+        var completedSuccessfully = false
+        var keepPartialForResume = false
 
         try {
-            onProgress(4, "Preparing link...")
+            if (!isNetworkConnected(context)) {
+                keepPartialForResume = true
+                throw IOException("Offline: Waiting for internet connection to resume.")
+            }
+
+            onProgress(4, "Preparing fast download...")
             val needsRedirectResolve = spec.url.contains("/share/", ignoreCase = true) ||
                 spec.url.contains("fb.watch", ignoreCase = true) ||
                 spec.url.contains("youtu.be", ignoreCase = true) ||
                 spec.url.contains("vm.tiktok.com", ignoreCase = true) ||
                 spec.url.contains("vt.tiktok.com", ignoreCase = true) ||
-                spec.url.contains("pin.it", ignoreCase = true)
+                spec.url.contains("pin.it", ignoreCase = true) ||
+                spec.url.contains("t.co/", ignoreCase = true) ||
+                spec.url.contains("redd.it", ignoreCase = true) ||
+                spec.url.contains("dai.ly", ignoreCase = true)
             val resolvedUrl = if (needsRedirectResolve) {
                 VideoFormatFetcher.resolveRedirectUrl(spec.url)
             } else {
@@ -83,17 +167,18 @@ object VideoDownloadEngine {
             ) {
                 throw IllegalStateException("Paste a Pinterest video pin link (pin.it/... or pinterest.com/pin/...), not the signup page.")
             }
-            val resolvedSpec = spec.copy(url = resolvedUrl)
+            val resolvedSpec = spec.copy(url = resolvedUrl, jobKey = jobKey)
 
             var downloadedFile: File? = null
             var lastError: String? = null
-            val isFb = resolvedUrl.contains("facebook.com", ignoreCase = true) ||
-                resolvedUrl.contains("fb.watch", ignoreCase = true)
-            val isYt = resolvedUrl.contains("youtube.com", ignoreCase = true) ||
-                resolvedUrl.contains("youtu.be", ignoreCase = true)
+            var sawNetworkDrop = false
+
+            val lowerUrl = resolvedUrl.lowercase()
+            val isFb = lowerUrl.contains("facebook.com") || lowerUrl.contains("fb.watch")
+            val isYt = lowerUrl.contains("youtube.com") || lowerUrl.contains("youtu.be")
             val ytCookiesFile = if (isYt) YouTubeCookieStore.getCookiesFileIfValid(context) else null
 
-            // 1. Primary: embedded yt-dlp engine on device IP (turbo aria2c when available)
+            // 1. Primary: embedded yt-dlp engine on device IP with --continue + turbo aria2c multi-connection
             if (LocalDownloaderApp.ensureEngineReady(context)) {
                 val first = tryYtDlp(
                     tempDir,
@@ -105,10 +190,16 @@ object VideoDownloadEngine {
                 )
                 downloadedFile = first.file
                 lastError = first.errorSummary
+                if (first.isNetworkError) sawNetworkDrop = true
 
-                // Single smart fallback preferring progressive MP4 with native yt-dlp (no aria2c)
+                if (downloadedFile == null && !isNetworkConnected(context)) {
+                    keepPartialForResume = true
+                    throw IOException("Internet disconnected. Partial download saved to resume.")
+                }
+
+                // Single smart fallback preferring progressive MP4 with native yt-dlp (--continue kept active!)
                 if (downloadedFile == null && !resolvedSpec.isAudio && !isYt) {
-                    onProgress(12, "Trying faster MP4 format...")
+                    onProgress(12, "Trying turbo MP4 stream...")
                     val second = tryYtDlp(
                         tempDir,
                         resolvedSpec,
@@ -118,6 +209,7 @@ object VideoDownloadEngine {
                     )
                     downloadedFile = second.file
                     if (!second.errorSummary.isNullOrBlank()) lastError = second.errorSummary
+                    if (second.isNetworkError) sawNetworkDrop = true
                 } else if (downloadedFile == null && resolvedSpec.isAudio && LocalDownloaderApp.isAria2cReady() && !isYt) {
                     onProgress(12, "Retrying audio download...")
                     val second = tryYtDlp(
@@ -129,10 +221,11 @@ object VideoDownloadEngine {
                     )
                     downloadedFile = second.file
                     if (!second.errorSummary.isNullOrBlank()) lastError = second.errorSummary
+                    if (second.isNetworkError) sawNetworkDrop = true
                 }
 
-                // YouTube alternate client retries (uses local cookies if signed in + multi-client + dual-stack IPv4/IPv6)
-                if (downloadedFile == null && isYt) {
+                // YouTube multi-client fallbacks (local cookies if signed in + IPv4/IPv6 dual-stack)
+                if (downloadedFile == null && isYt && isNetworkConnected(context)) {
                     val ytFallbackSelector = if (resolvedSpec.isAudio) {
                         "bestaudio/best"
                     } else {
@@ -163,8 +256,8 @@ object VideoDownloadEngine {
                         )
                     }
                     for ((client, ipMode, cookieForAttempt) in clientOrder) {
-                        if (downloadedFile != null) break
-                        onProgress(16, "Trying YouTube ($client)...")
+                        if (downloadedFile != null || !isNetworkConnected(context)) break
+                        onProgress(16, "Fetching stream ($client)...")
                         val attempt = tryYtDlp(
                             tempDir,
                             resolvedSpec,
@@ -176,9 +269,9 @@ object VideoDownloadEngine {
                         )
                         downloadedFile = attempt.file
                         if (!attempt.errorSummary.isNullOrBlank()) lastError = attempt.errorSummary
+                        if (attempt.isNetworkError) sawNetworkDrop = true
                     }
-                    // Final ultra-compatible progressive MP4 fallback (no FFmpeg merge needed)
-                    if (downloadedFile == null && !resolvedSpec.isAudio) {
+                    if (downloadedFile == null && !resolvedSpec.isAudio && isNetworkConnected(context)) {
                         val prog = tryYtDlp(
                             tempDir,
                             resolvedSpec,
@@ -189,11 +282,12 @@ object VideoDownloadEngine {
                         )
                         downloadedFile = prog.file
                         if (!prog.errorSummary.isNullOrBlank()) lastError = prog.errorSummary
+                        if (prog.isNetworkError) sawNetworkDrop = true
                     }
                 }
 
-                // If extractor still failed, update yt-dlp to NIGHTLY once and retry
-                val shouldUpdateRetry = lastError?.let {
+                // If extractor still failed due to site layout changes, auto-update yt-dlp NIGHTLY once and retry
+                val shouldUpdateRetry = isNetworkConnected(context) && lastError?.let {
                     it.contains("cannot parse data", ignoreCase = true) ||
                         it.contains("403", ignoreCase = true) ||
                         it.contains("unable to extract", ignoreCase = true) ||
@@ -203,7 +297,7 @@ object VideoDownloadEngine {
 
                 if (downloadedFile == null && shouldUpdateRetry && !ytdlpForceUpdated) {
                     ytdlpForceUpdated = true
-                    onProgress(18, "Updating extractor...")
+                    onProgress(18, "Updating platform extractor...")
                     try {
                         YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.NIGHTLY)
                     } catch (_: Exception) {
@@ -222,10 +316,11 @@ object VideoDownloadEngine {
                     )
                     downloadedFile = updatedRetry.file
                     if (!updatedRetry.errorSummary.isNullOrBlank()) lastError = updatedRetry.errorSummary
+                    if (updatedRetry.isNetworkError) sawNetworkDrop = true
                 }
 
                 // Facebook mobile & embed plugin fallbacks
-                if (downloadedFile == null && isFb) {
+                if (downloadedFile == null && isFb && isNetworkConnected(context)) {
                     val mobileFb = resolvedUrl
                         .replace("://www.facebook.com", "://m.facebook.com")
                         .replace("://web.facebook.com", "://m.facebook.com")
@@ -239,8 +334,9 @@ object VideoDownloadEngine {
                     )
                     downloadedFile = fbRetry.file
                     if (!fbRetry.errorSummary.isNullOrBlank()) lastError = fbRetry.errorSummary
+                    if (fbRetry.isNetworkError) sawNetworkDrop = true
 
-                    if (downloadedFile == null) {
+                    if (downloadedFile == null && isNetworkConnected(context)) {
                         val encoded = java.net.URLEncoder.encode(resolvedUrl, "UTF-8")
                         val embedUrl = "https://www.facebook.com/plugins/video.php?href=$encoded&show_text=false"
                         val embedRetry = tryYtDlp(
@@ -252,6 +348,7 @@ object VideoDownloadEngine {
                         )
                         downloadedFile = embedRetry.file
                         if (!embedRetry.errorSummary.isNullOrBlank()) lastError = embedRetry.errorSummary
+                        if (embedRetry.isNetworkError) sawNetworkDrop = true
                     }
                 }
             } else {
@@ -260,27 +357,38 @@ object VideoDownloadEngine {
                     ?: "Download engine could not initialize."
             }
 
-            // 2. Fallback: native OkHttp direct extractor on device IP
-            if (downloadedFile == null) {
+            // 2. Fallback: high-speed multi-connection / resumable HTTP direct extractor on device IP
+            if (downloadedFile == null && isNetworkConnected(context)) {
                 onProgress(18, "Scanning direct stream...")
                 val direct = tryDirectHttpFallback(tempDir, resolvedUrl, onProgress)
                 downloadedFile = direct.file
+                if (direct.isNetworkError) sawNetworkDrop = true
                 if (downloadedFile == null && lastError.isNullOrBlank()) {
                     lastError = direct.errorSummary
                 }
             }
 
             val finalTemp = downloadedFile
-                ?: throw IllegalStateException(formatFriendlyError(lastError))
+            if (finalTemp == null) {
+                val hasPartialData = tempDir.listFiles()?.any { it.isFile && it.length() > 8192L } == true
+                if (sawNetworkDrop || !isNetworkConnected(context) || hasPartialData) {
+                    keepPartialForResume = true
+                }
+                throw IllegalStateException(formatFriendlyError(lastError))
+            }
 
             val ext = finalTemp.extension.ifBlank { if (spec.isAudio) spec.ext else "mp4" }
             val savedResult = saveToPublicMediaStore(context, finalTemp, spec.isAudio, ext)
                 ?: throw IllegalStateException("Could not save file to Gallery.")
 
+            completedSuccessfully = true
             onProgress(100, "Saved")
             return savedResult
         } finally {
-            tempDir.deleteRecursively()
+            // ONLY wipe temporary files when completed or when no partial/network resume state exists
+            if (completedSuccessfully || (!keepPartialForResume && isNetworkConnected(context))) {
+                tempDir.deleteRecursively()
+            }
         }
     }
 
@@ -315,28 +423,28 @@ object VideoDownloadEngine {
                 addOption("--no-warnings")
                 addOption("--no-check-certificates")
                 addOption("--geo-bypass")
-                addOption("--concurrent-fragments", if (isYouTube) "6" else "10")
+                // Resume any previously half-downloaded fragments or .part files automatically
+                addOption("--continue")
+                addOption("--concurrent-fragments", if (isYouTube) "12" else "16")
                 addOption("--http-chunk-size", "10M")
-                addOption("--buffer-size", "64K")
+                addOption("--buffer-size", "128K")
                 when (forceIpMode) {
                     "ipv4" -> addOption("--force-ipv4")
                     "ipv6" -> addOption("--force-ipv6")
                     else -> if (!isYouTube) addOption("--force-ipv4")
                 }
-                addOption("--socket-timeout", "12")
-                addOption("--retries", "2")
-                addOption("--fragment-retries", "2")
+                addOption("--socket-timeout", "15")
+                addOption("--retries", "5")
+                addOption("--fragment-retries", "5")
 
                 if (useAria2c && !isYouTube && !isTikTok && !isInstagram) {
                     addOption("--downloader", "libaria2c.so")
                     addOption(
                         "--downloader-args",
-                        "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --max-connection-per-server=16"
+                        "aria2c:-c -x 16 -s 16 -j 16 -k 1M --min-split-size=1M --file-allocation=none --max-connection-per-server=16 --auto-file-renaming=false --allow-overwrite=true --connect-timeout=15 --timeout=30 --max-tries=5 --retry-wait=2"
                     )
                 }
 
-                // Let yt-dlp use its native default client headers for YouTube, TikTok, Instagram, and Pinterest.
-                // Pass --cookies when user optionally signed into YouTube to bypass carrier IP bot blocks.
                 if (isYouTube) {
                     if (cookiesFile != null && cookiesFile.exists()) {
                         addOption("--cookies", cookiesFile.absolutePath)
@@ -362,17 +470,32 @@ object VideoDownloadEngine {
 
             YoutubeDL.getInstance().execute(request) { progress, _, _ ->
                 val pct = progress.toInt().coerceIn(0, 99)
-                onProgress(pct, "Downloading... $pct%")
+                onProgress(pct, "Fast downloading... $pct%")
             }
 
+            // Ignore incomplete .part / .aria2 control files when looking for completed output
             val file = tempDir.listFiles()
-                ?.filter { it.isFile && it.length() > 1024 }
+                ?.filter {
+                    it.isFile &&
+                        it.length() > 1024 &&
+                        !it.name.endsWith(".part", ignoreCase = true) &&
+                        !it.name.endsWith(".aria2", ignoreCase = true) &&
+                        !it.name.endsWith(".ytdl", ignoreCase = true)
+                }
                 ?.maxByOrNull { it.lastModified() }
 
             AttemptResult(file = file, errorSummary = if (file == null) "Output file missing." else null)
         } catch (e: Exception) {
             val msg = e.localizedMessage?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(160)
-            AttemptResult(file = null, errorSummary = msg)
+            val lower = msg.orEmpty().lowercase()
+            val netErr = e is IOException ||
+                lower.contains("resolve host") ||
+                lower.contains("timed out") ||
+                lower.contains("timeout") ||
+                lower.contains("connection") ||
+                lower.contains("network") ||
+                lower.contains("reset")
+            AttemptResult(file = null, errorSummary = msg, isNetworkError = netErr)
         }
     }
 
@@ -399,6 +522,7 @@ object VideoDownloadEngine {
             Regex("""\\?"video_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]+)*)\\?""""),
             Regex("""\\?"contentUrl\\?"\s*:\s*\\?"(https?:[^"\\]+\.mp4[^"\\]*)\\?"""", RegexOption.IGNORE_CASE),
             Regex("""(https?://v[0-9]*\.pinimg\.com/videos/[^"'\s\\]+\.mp4)""", RegexOption.IGNORE_CASE),
+            Regex("""(https?://video\.twimg\.com/[^"'\s\\]+\.mp4[^"'\s\\]*)""", RegexOption.IGNORE_CASE),
             Regex("""<BaseURL>([^<]+\.mp4[^<]*)</BaseURL>""", RegexOption.IGNORE_CASE),
             Regex("""property=["']og:video:secure_url["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
             Regex("""property=["']og:video["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
@@ -474,11 +598,10 @@ object VideoDownloadEngine {
         }
 
         if (!fetchedAnyHtml && candidateUrls.isEmpty()) {
-            return AttemptResult(null, "Could not open page.")
+            return AttemptResult(null, "Could not open page.", isNetworkError = true)
         }
 
         val html = lastHtml
-
         val referer = try {
             val u = java.net.URI(url)
             if (u.scheme != null && u.host != null) "${u.scheme}://${u.host}/" else null
@@ -486,24 +609,221 @@ object VideoDownloadEngine {
             null
         }
 
+        var sawNetErr = false
         for (mediaUrl in candidateUrls.take(8)) {
-            val file = downloadStreamToFile(mediaUrl, tempDir, pageTitle, onProgress, referer)
-            if (file != null) return AttemptResult(file = file)
+            val res = downloadStreamResumableOrParallel(mediaUrl, tempDir, pageTitle, onProgress, referer)
+            if (res.file != null) return res
+            if (res.isNetworkError) sawNetErr = true
         }
 
         val lowerHtml = html.lowercase()
-        val reason = if (lowerHtml.contains("login") && lowerHtml.contains("password")) {
+        val reason = if (sawNetErr) {
+            "Network interrupted while downloading."
+        } else if (lowerHtml.contains("login") && lowerHtml.contains("password")) {
             "This video requires login."
         } else {
             "No downloadable video found at this link."
         }
-        return AttemptResult(null, reason)
+        return AttemptResult(null, reason, isNetworkError = sawNetErr)
+    }
+
+    private fun downloadStreamResumableOrParallel(
+        mediaUrl: String,
+        tempDir: File,
+        title: String,
+        onProgress: (Int, String) -> Unit,
+        referer: String? = null
+    ): AttemptResult {
+        return try {
+            val safeTitle = title.replace(Regex("[^a-zA-Z0-9\\s_-]"), "").trim().ifBlank {
+                "video_${mediaUrl.hashCode().toUInt()}"
+            }
+            val headReq = Request.Builder()
+                .url(mediaUrl)
+                .head()
+                .header("User-Agent", MOBILE_UA)
+                .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
+                .build()
+
+            var totalLength = -1L
+            var acceptsRanges = false
+            var headContentType = ""
+            try {
+                httpClient.newCall(headReq).execute().use { res ->
+                    if (res.isSuccessful) {
+                        totalLength = res.header("Content-Length")?.toLongOrNull() ?: -1L
+                        acceptsRanges = res.header("Accept-Ranges").orEmpty().contains("bytes", ignoreCase = true)
+                        headContentType = res.header("Content-Type").orEmpty().lowercase()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            if (headContentType.startsWith("text/") || headContentType.contains("json")) {
+                return AttemptResult(null, "Not a media stream")
+            }
+
+            val ext = if (headContentType.contains("webm")) "webm" else "mp4"
+            val partFile = File(tempDir, "$safeTitle.$ext.part")
+            val finalFile = File(tempDir, "$safeTitle.$ext")
+            val existingBytes = if (partFile.exists()) partFile.length() else 0L
+
+            // Multi-connection 4x parallel turbo download for fresh Range-capable files >= 2 MB
+            if (existingBytes == 0L && acceptsRanges && totalLength >= 2L * 1024L * 1024L) {
+                val parallelOk = downloadParallelChunks(mediaUrl, partFile, totalLength, referer, onProgress)
+                if (parallelOk && partFile.exists() && partFile.length() >= totalLength) {
+                    if (finalFile.exists()) finalFile.delete()
+                    partFile.renameTo(finalFile)
+                    return AttemptResult(file = finalFile)
+                }
+                // Partial progress remains in partFile if network dropped!
+                if (partFile.exists() && partFile.length() > 0L) {
+                    // Fall through to single-stream Range resume OR return network error cleanly
+                    if (partFile.length() >= totalLength) {
+                        if (finalFile.exists()) finalFile.delete()
+                        partFile.renameTo(finalFile)
+                        return AttemptResult(file = finalFile)
+                    }
+                }
+            }
+
+            // Single-stream with HTTP Range resume from exact existingBytes!
+            val reqBuilder = Request.Builder()
+                .url(mediaUrl)
+                .header("User-Agent", MOBILE_UA)
+                .header("Accept", "video/mp4,video/*,*/*;q=0.5")
+            if (!referer.isNullOrBlank()) reqBuilder.header("Referer", referer)
+            val resumeOffset = if (partFile.exists()) partFile.length() else 0L
+            if (resumeOffset > 0L) {
+                reqBuilder.header("Range", "bytes=$resumeOffset-")
+            }
+
+            httpClient.newCall(reqBuilder.build()).execute().use { res ->
+                if (res.code == 416 && resumeOffset > 4096L) {
+                    if (finalFile.exists()) finalFile.delete()
+                    partFile.renameTo(finalFile)
+                    return AttemptResult(file = finalFile)
+                }
+                if (!res.isSuccessful) {
+                    return AttemptResult(null, "HTTP ${res.code}", isNetworkError = res.code >= 500)
+                }
+                val contentType = res.header("Content-Type").orEmpty().lowercase()
+                if (contentType.startsWith("text/") || contentType.contains("json")) {
+                    return AttemptResult(null, "Not a video file")
+                }
+
+                val isPartial206 = res.code == 206 && resumeOffset > 0L
+                val body = res.body ?: return AttemptResult(null, "Empty response", isNetworkError = true)
+                val remainingBytes = body.contentLength()
+                val fullBytes = if (isPartial206 && remainingBytes > 0L) resumeOffset + remainingBytes else remainingBytes
+                var downloaded = if (isPartial206) resumeOffset else 0L
+
+                body.byteStream().use { input ->
+                    FileOutputStream(partFile, isPartial206).use { output ->
+                        val buffer = ByteArray(128 * 1024)
+                        var read: Int
+                        while (input.read(buffer).also { read = it } != -1) {
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (fullBytes > 0) {
+                                val pct = ((downloaded * 100) / fullBytes).toInt().coerceIn(0, 99)
+                                onProgress(pct, if (isPartial206) "Resuming... $pct%" else "Fast downloading... $pct%")
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (partFile.exists() && partFile.length() > 4096L) {
+                    if (finalFile.exists()) finalFile.delete()
+                    partFile.renameTo(finalFile)
+                    AttemptResult(file = finalFile)
+                } else {
+                    AttemptResult(null, "Incomplete stream", isNetworkError = true)
+                }
+            }
+        } catch (e: UnknownHostException) {
+            AttemptResult(null, e.localizedMessage, isNetworkError = true)
+        } catch (e: SocketTimeoutException) {
+            AttemptResult(null, e.localizedMessage, isNetworkError = true)
+        } catch (e: IOException) {
+            AttemptResult(null, e.localizedMessage, isNetworkError = true)
+        } catch (e: Exception) {
+            AttemptResult(null, e.localizedMessage, isNetworkError = false)
+        }
+    }
+
+    private fun downloadParallelChunks(
+        mediaUrl: String,
+        destPartFile: File,
+        totalLength: Long,
+        referer: String?,
+        onProgress: (Int, String) -> Unit
+    ): Boolean {
+        val workers = 4
+        val chunkSize = totalLength / workers
+        val totalRead = AtomicLong(0L)
+        val failed = AtomicBoolean(false)
+
+        return try {
+            RandomAccessFile(destPartFile, "rw").use { raf ->
+                raf.setLength(totalLength)
+            }
+            val pool = Executors.newFixedThreadPool(workers)
+            val futures = (0 until workers).map { idx ->
+                val start = idx * chunkSize
+                val end = if (idx == workers - 1) totalLength - 1L else ((idx + 1) * chunkSize) - 1L
+                pool.submit {
+                    try {
+                        val req = Request.Builder()
+                            .url(mediaUrl)
+                            .header("User-Agent", MOBILE_UA)
+                            .header("Range", "bytes=$start-$end")
+                            .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
+                            .build()
+                        httpClient.newCall(req).execute().use { res ->
+                            if (res.code != 206 && res.code != 200) {
+                                failed.set(true)
+                                return@use
+                            }
+                            val body = res.body ?: run {
+                                failed.set(true)
+                                return@use
+                            }
+                            body.byteStream().use { input ->
+                                RandomAccessFile(destPartFile, "rw").use { raf ->
+                                    raf.seek(start)
+                                    val buf = ByteArray(128 * 1024)
+                                    var r: Int
+                                    while (input.read(buf).also { r = it } != -1) {
+                                        if (failed.get()) break
+                                        raf.write(buf, 0, r)
+                                        val done = totalRead.addAndGet(r.toLong())
+                                        val pct = ((done * 100) / totalLength).toInt().coerceIn(0, 99)
+                                        onProgress(pct, "Turbo 4x... $pct%")
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        failed.set(true)
+                    }
+                }
+            }
+            futures.forEach { it.get() }
+            pool.shutdown()
+            !failed.get() && totalRead.get() >= totalLength
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun formatFriendlyError(raw: String?): String {
         val msg = raw.orEmpty().trim()
         val lower = msg.lowercase()
         return when {
+            lower.contains("offline") || lower.contains("unable to resolve host") || lower.contains("network is unreachable") ->
+                "Offline — progress saved! Reconnect internet to resume."
             lower.contains("not a bot") ->
                 "YouTube needs verification on this IP. Tap Sign in YouTube or turn on WARP (1.1.1.1)."
             lower.contains("private") -> "This video is private or restricted."
@@ -533,59 +853,6 @@ object VideoDownloadEngine {
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return null
                 res.body?.string()
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun downloadStreamToFile(
-        mediaUrl: String,
-        tempDir: File,
-        title: String,
-        onProgress: (Int, String) -> Unit,
-        referer: String? = null
-    ): File? {
-        return try {
-            val reqBuilder = Request.Builder()
-                .url(mediaUrl)
-                .header("User-Agent", MOBILE_UA)
-                .header("Accept", "video/mp4,video/*,*/*;q=0.5")
-            if (!referer.isNullOrBlank()) {
-                reqBuilder.header("Referer", referer)
-            }
-            val req = reqBuilder.build()
-
-            httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return null
-                val contentType = res.header("Content-Type").orEmpty().lowercase()
-                if (contentType.startsWith("text/") || contentType.contains("json")) return null
-
-                val body = res.body ?: return null
-                val totalBytes = body.contentLength()
-                val safeTitle = title.replace(Regex("[^a-zA-Z0-9\\s_-]"), "").trim().ifBlank {
-                    "video_${System.currentTimeMillis()}"
-                }
-                val ext = if (contentType.contains("webm")) "webm" else "mp4"
-                val outFile = File(tempDir, "$safeTitle.$ext")
-
-                body.byteStream().use { input ->
-                    FileOutputStream(outFile).use { output ->
-                        val buffer = ByteArray(128 * 1024)
-                        var read: Int
-                        var downloaded = 0L
-                        while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            if (totalBytes > 0) {
-                                val pct = ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 99)
-                                onProgress(pct, "Downloading... $pct%")
-                            }
-                        }
-                    }
-                }
-
-                if (outFile.exists() && outFile.length() > 4096) outFile else null
             }
         } catch (_: Exception) {
             null

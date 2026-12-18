@@ -8,16 +8,23 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 
 class DownloadService : Service() {
@@ -39,6 +46,33 @@ class DownloadService : Service() {
                 BitmapFactory.decodeResource(context.resources, R.drawable.app_logo)
             } catch (_: Exception) {
                 null
+            }
+        }
+
+        fun resumePendingJob(context: Context, job: PendingResumeJob) {
+            if (DownloadHistoryManager.isJobActive(job.jobKey)) return
+            val intent = Intent(context, DownloadService::class.java).apply {
+                action = ACTION_START_DOWNLOAD
+                putExtra(EXTRA_URL, job.url)
+                putExtra(EXTRA_FORMAT, job.formatSelector)
+                putExtra(EXTRA_IS_AUDIO, job.isAudio)
+                putExtra(EXTRA_EXT, job.ext)
+                job.audioQuality?.let { putExtra(EXTRA_AUDIO_QUALITY, it) }
+                putExtra(EXTRA_LABEL, job.formatLabel)
+            }
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun resumeAllPendingIfOnline(context: Context) {
+            if (!VideoDownloadEngine.isNetworkConnected(context)) return
+            val pending = DownloadHistoryManager.getPendingResumes(context)
+            for (job in pending) {
+                if (job.pausedOffline && !DownloadHistoryManager.isJobActive(job.jobKey)) {
+                    resumePendingJob(context, job)
+                }
             }
         }
 
@@ -77,7 +111,7 @@ class DownloadService : Service() {
                 action = Intent.ACTION_SEND
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, url)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
             val openPendingIntent = PendingIntent.getActivity(
                 context,
@@ -129,16 +163,24 @@ class DownloadService : Service() {
 
         val isAudio = intent.getBooleanExtra(EXTRA_IS_AUDIO, false)
         val ext = intent.getStringExtra(EXTRA_EXT) ?: "mp4"
+        val audioQuality = intent.getStringExtra(EXTRA_AUDIO_QUALITY)
+        val formatSelector = intent.getStringExtra(EXTRA_FORMAT)
+            ?: "best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best"
         val formatLabel = intent.getStringExtra(EXTRA_LABEL)
             ?: if (isAudio) "Audio (${ext.uppercase()})" else "Video (${ext.uppercase()})"
 
+        val jobKey = DownloadHistoryManager.computeJobKey(url, formatSelector, isAudio, ext)
+        if (DownloadHistoryManager.isJobActive(jobKey)) {
+            return START_REDELIVER_INTENT
+        }
+
         val spec = VideoDownloadEngine.DownloadRequestSpec(
             url = url,
-            formatSelector = intent.getStringExtra(EXTRA_FORMAT)
-                ?: "best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best",
+            formatSelector = formatSelector,
             isAudio = isAudio,
             ext = ext,
-            audioQuality = intent.getStringExtra(EXTRA_AUDIO_QUALITY)
+            audioQuality = audioQuality,
+            jobKey = jobKey
         )
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -150,7 +192,7 @@ class DownloadService : Service() {
             .setSmallIcon(R.drawable.ic_download_bubble)
             .setLargeIcon(logo)
             .setContentTitle("local downloader")
-            .setContentText("Starting download in background...")
+            .setContentText("Starting fast download...")
             .setProgress(100, 0, true)
             .setOngoing(true)
             .setSilent(true)
@@ -167,55 +209,125 @@ class DownloadService : Service() {
             startForeground(PROGRESS_NOTIF_ID, initialNotif)
         }
 
-        val downloadId = "${System.currentTimeMillis()}_${url.hashCode()}"
         val displayTitle = url.substringAfter("://").take(45)
+        val prevPct = DownloadHistoryManager.getPendingResumes(applicationContext)
+            .firstOrNull { it.jobKey == jobKey }?.percent ?: 0
 
         acquireLocks()
         activeDownloads.incrementAndGet()
         DownloadHistoryManager.upsertActive(
-            id = downloadId,
+            id = jobKey,
             title = displayTitle,
             formatLabel = formatLabel,
             isAudio = isAudio,
-            percent = 0,
-            statusMessage = "Starting download..."
+            percent = prevPct,
+            statusMessage = if (prevPct > 0) "Resuming from $prevPct%..." else "Starting fast download..."
         )
 
         serviceScope.launch {
             var lastNotifyAtMs = 0L
+            var highestPct = prevPct
             try {
-                val saved = VideoDownloadEngine.executeDownloadWithUri(
-                    context = applicationContext,
-                    spec = spec
-                ) { pct, message ->
-                    val now = System.currentTimeMillis()
-                    if (pct != 0 && pct != 100 && (now - lastNotifyAtMs) < 350L) {
-                        return@executeDownloadWithUri
-                    }
-                    lastNotifyAtMs = now
+                var saved: VideoDownloadEngine.SavedMediaResult? = null
+                var offlineRetriesLeft = 1
 
-                    DownloadHistoryManager.upsertActive(
-                        id = downloadId,
-                        title = displayTitle,
-                        formatLabel = formatLabel,
-                        isAudio = isAudio,
-                        percent = pct,
-                        statusMessage = message
-                    )
-                    val progressNotif = NotificationCompat.Builder(
-                        this@DownloadService,
-                        LocalDownloaderApp.DOWNLOAD_CHANNEL_ID
-                    )
-                        .setSmallIcon(R.drawable.ic_download_bubble)
-                        .setLargeIcon(logo)
-                        .setContentTitle("Downloading ($pct%)")
-                        .setContentText(message)
-                        .setProgress(100, pct, pct == 0)
-                        .setOngoing(true)
-                        .setSilent(true)
-                        .build()
-                    manager?.notify(PROGRESS_NOTIF_ID, progressNotif)
+                while (saved == null) {
+                    try {
+                        saved = VideoDownloadEngine.executeDownloadWithUri(
+                            context = applicationContext,
+                            spec = spec
+                        ) { pct, message ->
+                            if (pct > highestPct) highestPct = pct
+                            val effectivePct = maxOf(pct, highestPct).coerceIn(0, 99)
+                            val now = System.currentTimeMillis()
+                            if (pct != 0 && pct != 100 && (now - lastNotifyAtMs) < 350L) {
+                                return@executeDownloadWithUri
+                            }
+                            lastNotifyAtMs = now
+
+                            DownloadHistoryManager.upsertActive(
+                                id = jobKey,
+                                title = displayTitle,
+                                formatLabel = formatLabel,
+                                isAudio = isAudio,
+                                percent = effectivePct,
+                                statusMessage = message
+                            )
+                            DownloadHistoryManager.savePendingResume(
+                                applicationContext,
+                                PendingResumeJob(
+                                    jobKey = jobKey,
+                                    url = url,
+                                    formatSelector = formatSelector,
+                                    isAudio = isAudio,
+                                    ext = ext,
+                                    audioQuality = audioQuality,
+                                    formatLabel = formatLabel,
+                                    title = displayTitle,
+                                    percent = effectivePct,
+                                    statusMessage = message,
+                                    pausedOffline = false,
+                                    updatedAtMs = now
+                                )
+                            )
+                            val progressNotif = NotificationCompat.Builder(
+                                this@DownloadService,
+                                LocalDownloaderApp.DOWNLOAD_CHANNEL_ID
+                            )
+                                .setSmallIcon(R.drawable.ic_download_bubble)
+                                .setLargeIcon(logo)
+                                .setContentTitle("Downloading ($effectivePct%)")
+                                .setContentText(message)
+                                .setProgress(100, effectivePct, effectivePct == 0)
+                                .setOngoing(true)
+                                .setSilent(true)
+                                .build()
+                            manager?.notify(PROGRESS_NOTIF_ID, progressNotif)
+                        }
+                    } catch (e: Exception) {
+                        val isOffline = VideoDownloadEngine.isOfflineOrNetworkMessage(applicationContext, e.message)
+                        if (isOffline && offlineRetriesLeft > 0) {
+                            offlineRetriesLeft--
+                            DownloadHistoryManager.upsertActive(
+                                id = jobKey,
+                                title = displayTitle,
+                                formatLabel = formatLabel,
+                                isAudio = isAudio,
+                                percent = highestPct,
+                                statusMessage = "Paused at $highestPct% · Waiting for internet..."
+                            )
+                            val waitNotif = NotificationCompat.Builder(
+                                this@DownloadService,
+                                LocalDownloaderApp.DOWNLOAD_CHANNEL_ID
+                            )
+                                .setSmallIcon(R.drawable.ic_download_bubble)
+                                .setLargeIcon(logo)
+                                .setContentTitle("Paused at $highestPct% (Offline)")
+                                .setContentText("Waiting for internet to continue automatically...")
+                                .setProgress(100, highestPct, true)
+                                .setOngoing(true)
+                                .setSilent(true)
+                                .build()
+                            manager?.notify(PROGRESS_NOTIF_ID, waitNotif)
+
+                            val onlineAgain = awaitInternetReconnect(timeoutMs = 180_000L)
+                            if (onlineAgain) {
+                                DownloadHistoryManager.upsertActive(
+                                    id = jobKey,
+                                    title = displayTitle,
+                                    formatLabel = formatLabel,
+                                    isAudio = isAudio,
+                                    percent = highestPct,
+                                    statusMessage = "Internet restored! Resuming from $highestPct%..."
+                                )
+                                continue
+                            }
+                        }
+                        throw e
+                    }
                 }
+
+                DownloadHistoryManager.removePendingResume(applicationContext, jobKey)
 
                 // Persist to local device history with playable contentUri
                 DownloadHistoryManager.addEntry(
@@ -241,9 +353,44 @@ class DownloadService : Service() {
                 manager?.notify(saved.displayName.hashCode(), doneNotif)
             } catch (e: Exception) {
                 val errText = e.localizedMessage?.take(140) ?: "Try another link."
+                val isOffline = VideoDownloadEngine.isOfflineOrNetworkMessage(applicationContext, errText)
+
+                if (isOffline) {
+                    DownloadHistoryManager.savePendingResume(
+                        applicationContext,
+                        PendingResumeJob(
+                            jobKey = jobKey,
+                            url = url,
+                            formatSelector = formatSelector,
+                            isAudio = isAudio,
+                            ext = ext,
+                            audioQuality = audioQuality,
+                            formatLabel = formatLabel,
+                            title = displayTitle,
+                            percent = highestPct,
+                            statusMessage = "Paused at $highestPct% · Reconnect to resume",
+                            pausedOffline = true,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                } else {
+                    DownloadHistoryManager.removePendingResume(applicationContext, jobKey)
+                }
+
                 val isYtBotBlock = errText.contains("verification", ignoreCase = true) ||
                     errText.contains("not a bot", ignoreCase = true) ||
                     errText.contains("warp", ignoreCase = true)
+
+                val errTitle = if (isOffline) {
+                    "Download paused at $highestPct% (Offline)"
+                } else {
+                    "Download failed"
+                }
+                val errBody = if (isOffline) {
+                    "Progress saved ($highestPct%). Reconnect internet and tap Resume in app."
+                } else {
+                    errText
+                }
 
                 val errBuilder = NotificationCompat.Builder(
                     this@DownloadService,
@@ -251,9 +398,9 @@ class DownloadService : Service() {
                 )
                     .setSmallIcon(android.R.drawable.stat_notify_error)
                     .setLargeIcon(logo)
-                    .setContentTitle("Download failed")
-                    .setContentText(errText)
-                    .setStyle(NotificationCompat.BigTextStyle().bigText(errText))
+                    .setContentTitle(errTitle)
+                    .setContentText(errBody)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(errBody))
                     .setAutoCancel(true)
                     .setSilent(true)
 
@@ -275,7 +422,7 @@ class DownloadService : Service() {
                     )
                     val warpIntent = packageManager.getLaunchIntentForPackage("com.cloudflare.onedotoneonedotone")
                     if (warpIntent != null) {
-                        warpIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        warpIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         val warpPending = PendingIntent.getActivity(
                             this@DownloadService,
                             7702,
@@ -292,7 +439,7 @@ class DownloadService : Service() {
 
                 manager?.notify((System.currentTimeMillis() and 0xFFFF).toInt(), errBuilder.build())
             } finally {
-                DownloadHistoryManager.removeActive(downloadId)
+                DownloadHistoryManager.removeActive(jobKey)
                 val remaining = activeDownloads.decrementAndGet()
                 if (remaining <= 0) {
                     activeDownloads.set(0)
@@ -307,6 +454,39 @@ class DownloadService : Service() {
         return START_REDELIVER_INTENT
     }
 
+    private suspend fun awaitInternetReconnect(timeoutMs: Long): Boolean {
+        if (VideoDownloadEngine.isNetworkConnected(applicationContext)) return true
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val deferred = CompletableDeferred<Boolean>()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!deferred.isCompleted) {
+                    deferred.complete(true)
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && !deferred.isCompleted) {
+                    deferred.complete(true)
+                }
+            }
+        }
+        return try {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, callback)
+            if (VideoDownloadEngine.isNetworkConnected(applicationContext) && !deferred.isCompleted) {
+                deferred.complete(true)
+            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() } == true
+        } catch (_: Exception) {
+            false
+        } finally {
+            try { cm.unregisterNetworkCallback(callback) } catch (_: Exception) {}
+        }
+    }
+
     private fun acquireLocks() {
         try {
             if (wakeLock == null) {
@@ -319,11 +499,9 @@ class DownloadService : Service() {
                 }
             }
             if (wakeLock?.isHeld != true) {
-                // Max 30 minutes per active download session as a safety cap
                 wakeLock?.acquire(30L * 60L * 1000L)
             }
         } catch (_: Exception) {
-            // Ignore lock errors on restricted devices
         }
 
         try {
@@ -343,7 +521,6 @@ class DownloadService : Service() {
                 wifiLock?.acquire()
             }
         } catch (_: Exception) {
-            // Ignore lock errors
         }
     }
 

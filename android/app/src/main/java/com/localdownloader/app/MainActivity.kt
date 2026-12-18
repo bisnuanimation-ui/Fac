@@ -1796,6 +1796,8 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         binding.cardActiveDownloads.setCardBackgroundColor(cardSurface)
         binding.cardActiveDownloads.strokeColor = theme.border
         binding.tvActiveDownloads.setTextColor(theme.text)
+        binding.btnResumePendingDownload.backgroundTintList = ColorStateList.valueOf(theme.accent)
+        binding.btnResumePendingDownload.setTextColor(theme.accentText)
 
         binding.cardStoragePermission.setCardBackgroundColor(cardSurface)
         binding.cardStoragePermission.strokeColor = theme.border
@@ -2702,23 +2704,44 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
         val mp = MediaPlayer()
         mediaPlayer = mp
-        try {
-            mp.setAudioAttributes(
+        var retriedWithFd = false
+
+        fun bindDataSource(targetMp: MediaPlayer, useFdFallback: Boolean) {
+            if (useFdFallback) {
+                val pfd = contentResolver.openFileDescriptor(item.uri, "r")
+                    ?: throw IllegalStateException("Cannot open media file")
+                pfd.use {
+                    targetMp.setDataSource(it.fileDescriptor)
+                }
+            } else {
+                try {
+                    targetMp.setDataSource(applicationContext, item.uri)
+                } catch (_: Exception) {
+                    val pfd = contentResolver.openFileDescriptor(item.uri, "r")
+                        ?: throw IllegalStateException("Cannot open media file")
+                    pfd.use {
+                        targetMp.setDataSource(it.fileDescriptor)
+                    }
+                }
+            }
+        }
+
+        fun attachListenersAndPrepare(targetMp: MediaPlayer) {
+            targetMp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(if (item.isAudio) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_MOVIE)
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .build()
             )
-            mp.setScreenOnWhilePlaying(true)
-            mp.setDataSource(applicationContext, item.uri)
-            mp.setOnVideoSizeChangedListener { _, width, height ->
+            targetMp.setScreenOnWhilePlaying(true)
+            targetMp.setOnVideoSizeChangedListener { _, width, height ->
                 if (width > 0 && height > 0) {
                     videoWidth = width
                     videoHeight = height
                     updateVideoSurfaceLayout()
                 }
             }
-            mp.setOnPreparedListener { player ->
+            targetMp.setOnPreparedListener { player ->
                 isPrepared = true
                 val dur = player.duration.coerceAtLeast(0)
                 if (dur > 0) {
@@ -2750,7 +2773,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 updateScreenLabels()
                 updateMiniPlayerUi()
             }
-            mp.setOnCompletionListener {
+            targetMp.setOnCompletionListener {
                 updatePlayPauseIcon()
                 updateMiniPlayerUi()
                 when (loopMode) {
@@ -2759,14 +2782,41 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                     LoopMode.SHUFFLE, LoopMode.LOOP_ALL -> if (currentPlaylist.size > 1) playRelative(+1)
                 }
             }
-            mp.setOnErrorListener { _, _, _ ->
+            targetMp.setOnErrorListener { _, _, _ ->
+                if (!retriedWithFd && currentMedia?.uri == item.uri) {
+                    retriedWithFd = true
+                    try {
+                        targetMp.reset()
+                        bindDataSource(targetMp, useFdFallback = true)
+                        val surf = playerSurface
+                        if (!item.isAudio && surf != null && surf.isValid) {
+                            targetMp.setSurface(surf)
+                        }
+                        targetMp.prepareAsync()
+                        return@setOnErrorListener true
+                    } catch (_: Exception) {
+                    }
+                }
                 isPrepared = false
                 pendingVideoPrepare = false
                 updatePlayPauseIcon()
                 updateMiniPlayerUi()
-                Toast.makeText(this, "Could not play this file.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Could not play this video format.", Toast.LENGTH_SHORT).show()
                 true
             }
+        }
+
+        try {
+            attachListenersAndPrepare(mp)
+            bindDataSource(mp, useFdFallback = false)
+
+            if (!item.isAudio && (playerSurface == null || playerSurface?.isValid != true)) {
+                val tex = binding.textureVideo.surfaceTexture
+                if (binding.textureVideo.isAvailable && tex != null) {
+                    playerSurface = Surface(tex)
+                }
+            }
+
             val activeSurface = playerSurface
             if (!item.isAudio && openOverlay && (activeSurface == null || !activeSurface.isValid)) {
                 // Wait for TextureView's SurfaceTexture before prepareAsync so hardware video decoders never black-screen
@@ -3161,7 +3211,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             } catch (_: Exception) {
             }
         }
-        updateVideoSurfaceLayout()
+        binding.layoutVideoViewport.post { updateVideoSurfaceLayout() }
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
@@ -3441,6 +3491,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 }
             }
         }
+        DownloadService.resumeAllPendingIfOnline(applicationContext)
         renderActiveDownloadsBanner()
         refreshConnectedAppsPermissions?.invoke()
         refreshYouTubeAccountRow?.invoke()
@@ -3506,17 +3557,51 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         }
         lastKnownActiveDownloadCount = activeItems.size
 
-        if (activeItems.isEmpty() || isFullscreen || isInPip) {
+        if (isFullscreen || isInPip) {
             binding.cardActiveDownloads.visibility = View.GONE
             return
         }
-        val first = activeItems.first()
-        val pct = first.percent.coerceIn(0, 100)
-        val extra = if (activeItems.size > 1) " (+${activeItems.size - 1} more)" else ""
+
+        if (activeItems.isNotEmpty()) {
+            val first = activeItems.first()
+            val pct = first.percent.coerceIn(0, 100)
+            val extra = if (activeItems.size > 1) " (+${activeItems.size - 1} more)" else ""
+            binding.cardActiveDownloads.visibility = View.VISIBLE
+            binding.layoutPendingResumeActions.visibility = View.GONE
+            binding.tvActiveDownloads.text = "${first.statusMessage.ifBlank { "Downloading" }} · ${first.title} ($pct%)$extra"
+            binding.progressActiveDownload.isIndeterminate = pct == 0
+            binding.progressActiveDownload.progress = pct
+            return
+        }
+
+        val pendingItems = DownloadHistoryManager.getPendingResumes(this)
+        if (pendingItems.isEmpty()) {
+            binding.cardActiveDownloads.visibility = View.GONE
+            return
+        }
+
+        val firstPending = pendingItems.first()
+        val pct = firstPending.percent.coerceIn(0, 99)
+        val extra = if (pendingItems.size > 1) " (+${pendingItems.size - 1} more)" else ""
         binding.cardActiveDownloads.visibility = View.VISIBLE
-        binding.tvActiveDownloads.text = "Downloading ${first.title} · $pct%$extra"
-        binding.progressActiveDownload.isIndeterminate = pct == 0
+        binding.layoutPendingResumeActions.visibility = View.VISIBLE
+        binding.tvActiveDownloads.text = "Paused at $pct% (Offline) · ${firstPending.title}$extra"
+        binding.progressActiveDownload.isIndeterminate = false
         binding.progressActiveDownload.progress = pct
+
+        binding.btnResumePendingDownload.setOnClickListener {
+            if (!VideoDownloadEngine.isNetworkConnected(this)) {
+                Toast.makeText(this, "Turn on mobile data or Wi-Fi to resume from $pct%.", Toast.LENGTH_SHORT).show()
+            } else {
+                DownloadService.resumePendingJob(applicationContext, firstPending)
+                Toast.makeText(this, "Resuming from $pct%...", Toast.LENGTH_SHORT).show()
+            }
+        }
+        binding.btnCancelPendingDownload.setOnClickListener {
+            DownloadHistoryManager.removePendingResume(this, firstPending.jobKey)
+            VideoDownloadEngine.deleteJobCache(this, firstPending.jobKey)
+            renderActiveDownloadsBanner()
+        }
     }
 
     private fun loadRemoteConfig() {
@@ -4152,6 +4237,10 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             val baseRowColor = if (isCurrent) currentTheme.surfaceAlt else currentTheme.surface
             cardRow.setCardBackgroundColor(if (hasPhotoBg) ColorUtils.setAlphaComponent(baseRowColor, 224) else baseRowColor)
             cardRow.strokeColor = if (isCurrent) currentTheme.accent else currentTheme.border
+
+            view.setOnClickListener {
+                playFromPlaylist(displayedVideos, position, openOverlay = true, autoPlay = true)
+            }
 
             btnMore.setOnClickListener { anchor ->
                 val menu = PopupMenu(this@MainActivity, anchor)
