@@ -24,6 +24,7 @@ import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.PlaybackParams
@@ -41,9 +42,11 @@ import android.util.Rational
 import android.util.Size
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
 import android.view.inputmethod.EditorInfo
@@ -72,6 +75,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
@@ -246,6 +250,10 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private var vinylAnimator: ObjectAnimator? = null
     private var isExtractingAudio = false
     private var lastKnownActiveDownloadCount = 0
+    private var upNextTargetIndex: Int = -1
+    private var upNextSecondsLeft: Int = 0
+    private var upNextRunnable: Runnable? = null
+    private var gestureHudHideRunnable: Runnable? = null
 
     private val thumbCache = object : LruCache<Long, Bitmap>(64) {}
     private val progressHandler = Handler(Looper.getMainLooper())
@@ -754,6 +762,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         binding.navDownload.setOnClickListener { switchTab(MainTab.DOWNLOAD) }
         binding.navMe.setOnClickListener { switchTab(MainTab.ME) }
 
+        setupPullToRefresh()
         setupDownloadTabActions()
 
         // Video Sub-Tabs
@@ -987,12 +996,21 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         binding.btnMakeAudio.setOnClickListener { extractCurrentVideoToAudio() }
         binding.btnScreenOffAudio.setOnClickListener { toggleScreenOffMode() }
 
-        binding.layoutVideoViewport.setOnClickListener {
-            if (!isOverlayOpen || isInPip) return@setOnClickListener
-            if (vinylAudioStageOpen || screenOffModeEnabled || currentMedia?.isAudio == true) return@setOnClickListener
-            isPlayerControlsVisible = !isPlayerControlsVisible
-            applyPlayerOverlayControlsVisibility()
+        binding.btnUpNextReplay.setOnClickListener {
+            cancelUpNextCountdown()
+            if (currentIndex >= 0) {
+                playMediaItem(currentIndex, openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+            }
         }
+        binding.btnUpNextPlay.setOnClickListener {
+            val next = upNextTargetIndex
+            cancelUpNextCountdown()
+            if (next in currentPlaylist.indices) {
+                playMediaItem(next, openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+            }
+        }
+
+        setupPlayerViewportGestures()
 
         binding.layoutVideoViewport.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             updateVideoSurfaceLayout()
@@ -1002,6 +1020,249 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         updateScreenLabels()
         updateScreenOffButtonStyle()
         syncWithRunningBackgroundPlayback()
+    }
+
+    private fun setupPullToRefresh() {
+        binding.tabContentVideo.setOnChildScrollUpCallback { _, _ ->
+            binding.listDeviceVideos.visibility == View.VISIBLE && binding.listDeviceVideos.canScrollVertically(-1)
+        }
+        binding.tabContentVideo.setOnRefreshListener {
+            performPullRefresh(binding.tabContentVideo)
+        }
+
+        binding.tabContentMusic.setOnChildScrollUpCallback { _, _ ->
+            binding.listMusicTracks.visibility == View.VISIBLE && binding.listMusicTracks.canScrollVertically(-1)
+        }
+        binding.tabContentMusic.setOnRefreshListener {
+            performPullRefresh(binding.tabContentMusic)
+        }
+
+        binding.tabContentDownload.setOnChildScrollUpCallback { _, _ ->
+            binding.scrollDownload.scrollY > 0
+        }
+        binding.tabContentDownload.setOnRefreshListener {
+            performPullRefresh(binding.tabContentDownload)
+        }
+    }
+
+    private fun performPullRefresh(refreshLayout: SwipeRefreshLayout) {
+        if (hasVideoStoragePermission()) {
+            loadDeviceVideos()
+        }
+        if (hasAudioStoragePermission()) {
+            loadDeviceMusic()
+        }
+        loadRemoteConfig()
+        checkAppUpdates(throttled = false)
+        UnityAdsManager.refreshAds(this, binding.bannerAdContainer)
+        refreshLayout.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                refreshLayout.isRefreshing = false
+                Toast.makeText(this, "Refreshed", Toast.LENGTH_SHORT).show()
+            }
+        }, 700L)
+    }
+
+    private fun setupPlayerViewportGestures() {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        val audioMgr = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val maxStreamVolume = audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+
+        var downX = 0f
+        var downY = 0f
+        var gestureMode = 0 // 0=none, 1=brightness(left), 2=volume(right), 3=seek(horizontal)
+        var startBrightness = 0.5f
+        var startVolumeFloat = 0.5f
+        var startSeekMs = 0
+        var previewSeekMs = 0
+        var durationMs = 0
+
+        binding.layoutVideoViewport.setOnTouchListener { view, event ->
+            if (!isOverlayOpen || isInPip) return@setOnTouchListener false
+            if (vinylAudioStageOpen || screenOffModeEnabled || currentMedia?.isAudio == true) {
+                return@setOnTouchListener false
+            }
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    gestureMode = 0
+                    if (!isPlayerLocked) {
+                        val lp = window.attributes
+                        startBrightness = if (lp.screenBrightness in 0.01f..1.0f) {
+                            lp.screenBrightness
+                        } else if (playerBrightness in 0.01f..1.0f) {
+                            playerBrightness
+                        } else {
+                            0.6f
+                        }
+                        val curVol = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        startVolumeFloat = curVol.toFloat() / maxStreamVolume.toFloat()
+                        startSeekMs = try {
+                            if (isPrepared) mediaPlayer?.currentPosition ?: 0 else 0
+                        } catch (_: Exception) {
+                            0
+                        }
+                        previewSeekMs = startSeekMs
+                        durationMs = try {
+                            if (isPrepared) mediaPlayer?.duration ?: 0 else 0
+                        } catch (_: Exception) {
+                            0
+                        }
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (isPlayerLocked) return@setOnTouchListener true
+
+                    if (gestureMode == 0) {
+                        if (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop) {
+                            gestureMode = if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                                3
+                            } else if (downX < view.width * 0.5f) {
+                                1
+                            } else {
+                                2
+                            }
+                            gestureHudHideRunnable?.let { progressHandler.removeCallbacks(it) }
+                        }
+                    }
+
+                    when (gestureMode) {
+                        1 -> {
+                            val h = view.height.coerceAtLeast(200).toFloat()
+                            val delta = -dy / (h * 0.65f)
+                            val target = (startBrightness + delta).coerceIn(0.05f, 1.0f)
+                            playerBrightness = target
+                            val lp = window.attributes
+                            lp.screenBrightness = target
+                            window.attributes = lp
+                            val pct = (target * 100f).toInt().coerceIn(5, 100)
+                            showPlayerGestureHud(R.drawable.ic_brightness, pct, "$pct", showBar = true)
+                        }
+
+                        2 -> {
+                            val h = view.height.coerceAtLeast(200).toFloat()
+                            val delta = -dy / (h * 0.65f)
+                            val targetRatio = (startVolumeFloat + delta).coerceIn(0f, 1f)
+                            val targetIdx = kotlin.math.round(targetRatio * maxStreamVolume).toInt().coerceIn(0, maxStreamVolume)
+                            try {
+                                audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0)
+                            } catch (_: Exception) {
+                            }
+                            val pct = (targetRatio * 100f).toInt().coerceIn(0, 100)
+                            val icon = if (pct == 0) R.drawable.ic_volume_off else R.drawable.ic_volume_on
+                            showPlayerGestureHud(icon, pct, "$pct", showBar = true)
+                        }
+
+                        3 -> {
+                            if (durationMs > 0) {
+                                val w = view.width.coerceAtLeast(240).toFloat()
+                                val spanMs = kotlin.math.min(durationMs, 120_000)
+                                val deltaMs = ((dx / w) * spanMs).toInt()
+                                previewSeekMs = (startSeekMs + deltaMs).coerceIn(0, durationMs)
+                                val diffMs = previewSeekMs - startSeekMs
+                                val sign = if (diffMs >= 0) "+" else "-"
+                                val label = "${formatDuration(previewSeekMs.toLong())} [$sign${formatDuration(kotlin.math.abs(diffMs).toLong())}]"
+                                val pct = ((previewSeekMs.toFloat() / durationMs.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                                val icon = if (diffMs >= 0) R.drawable.ic_next else R.drawable.ic_prev
+                                showPlayerGestureHud(icon, pct, label, showBar = true)
+                                binding.seekBarProgress.progress = previewSeekMs
+                                binding.tvCurrentTime.text = formatDuration(previewSeekMs.toLong())
+                            }
+                        }
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (gestureMode == 0) {
+                        isPlayerControlsVisible = !isPlayerControlsVisible
+                        applyPlayerOverlayControlsVisibility()
+                    } else {
+                        if (gestureMode == 3 && durationMs > 0 && isPrepared) {
+                            try {
+                                mediaPlayer?.seekTo(previewSeekMs)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        scheduleHidePlayerGestureHud()
+                    }
+                    gestureMode = 0
+                    true
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    private fun showPlayerGestureHud(iconRes: Int, progressPct: Int, label: String, showBar: Boolean) {
+        gestureHudHideRunnable?.let { progressHandler.removeCallbacks(it) }
+        binding.ivPlayerGestureIcon.setImageResource(iconRes)
+        binding.pbPlayerGesture.visibility = if (showBar) View.VISIBLE else View.GONE
+        binding.pbPlayerGesture.progress = progressPct.coerceIn(0, 100)
+        binding.pbPlayerGesture.progressTintList = ColorStateList.valueOf(currentTheme.accent)
+        binding.tvPlayerGestureValue.text = label
+        binding.layoutPlayerGestureHud.visibility = View.VISIBLE
+    }
+
+    private fun scheduleHidePlayerGestureHud() {
+        gestureHudHideRunnable?.let { progressHandler.removeCallbacks(it) }
+        val r = Runnable {
+            binding.layoutPlayerGestureHud.visibility = View.GONE
+        }
+        gestureHudHideRunnable = r
+        progressHandler.postDelayed(r, 750L)
+    }
+
+    private fun cancelUpNextCountdown() {
+        upNextRunnable?.let { progressHandler.removeCallbacks(it) }
+        upNextRunnable = null
+        upNextTargetIndex = -1
+        binding.layoutUpNextOverlay.visibility = View.GONE
+    }
+
+    private fun showUpNextCard(nextIndex: Int) {
+        val nextItem = currentPlaylist.getOrNull(nextIndex) ?: return
+        cancelUpNextCountdown()
+        upNextTargetIndex = nextIndex
+        upNextSecondsLeft = 3
+        binding.tvUpNextTitle.text = nextItem.title
+        binding.tvUpNextCountdown.text = "Next in ${upNextSecondsLeft}s"
+        binding.btnUpNextPlay.backgroundTintList = ColorStateList.valueOf(currentTheme.accent)
+        binding.btnUpNextPlay.setTextColor(currentTheme.accentText)
+        binding.ivUpNextThumb.setImageBitmap(null)
+        binding.layoutUpNextOverlay.visibility = View.VISIBLE
+
+        if (!nextItem.isAudio) {
+            lifecycleScope.launch {
+                val bmp = withContext(Dispatchers.IO) { loadVideoThumbnail(nextItem) }
+                if (!isFinishing && !isDestroyed && upNextTargetIndex == nextIndex && bmp != null) {
+                    binding.ivUpNextThumb.setImageBitmap(bmp)
+                }
+            }
+        }
+
+        val tick = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed || upNextTargetIndex != nextIndex) return
+                upNextSecondsLeft -= 1
+                if (upNextSecondsLeft <= 0) {
+                    cancelUpNextCountdown()
+                    playMediaItem(nextIndex, openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+                } else {
+                    binding.tvUpNextCountdown.text = "Next in ${upNextSecondsLeft}s"
+                    progressHandler.postDelayed(this, 1000L)
+                }
+            }
+        }
+        upNextRunnable = tick
+        progressHandler.postDelayed(tick, 1000L)
     }
 
     // ==================== ME TOOLS DIALOGS & PLAYER TOOLS SHEET ====================
@@ -1677,6 +1938,8 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             } else if (allMusicItems.isEmpty()) {
                 loadDeviceMusic()
             }
+        } else if (tab == MainTab.DOWNLOAD) {
+            UnityAdsManager.ensureBannerLoaded(this, binding.bannerAdContainer)
         }
         updateNavTintColors()
     }
@@ -1945,6 +2208,13 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             isAppearanceLightStatusBars = isLight
             isAppearanceLightNavigationBars = isLight
         }
+
+        binding.tabContentVideo.setColorSchemeColors(theme.accent)
+        binding.tabContentVideo.setProgressBackgroundColorSchemeColor(theme.surface)
+        binding.tabContentMusic.setColorSchemeColors(theme.accent)
+        binding.tabContentMusic.setProgressBackgroundColorSchemeColor(theme.surface)
+        binding.tabContentDownload.setColorSchemeColors(theme.accent)
+        binding.tabContentDownload.setProgressBackgroundColorSchemeColor(theme.surface)
 
         updateNavTintColors()
         videoAdapter?.notifyDataSetChanged()
@@ -2704,10 +2974,12 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     }
 
     private fun closePlayerOverlay() {
+        cancelUpNextCountdown()
         isOverlayOpen = false
         isPlayerControlsVisible = true
         vinylAudioStageOpen = false
         setPlayerScreenLocked(false)
+        binding.layoutPlayerGestureHud.visibility = View.GONE
         binding.layoutPlayerOverlay.visibility = View.GONE
         WindowCompat.getInsetsController(window, window.decorView)
             .show(WindowInsetsCompat.Type.systemBars())
@@ -2715,6 +2987,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     }
 
     private fun stopAndClearPlayback() {
+        cancelUpNextCountdown()
         releaseMediaPlayer()
         if (screenOffModeEnabled) {
             startService(Intent(this, MediaPlaybackService::class.java).apply {
@@ -2728,6 +3001,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         currentIndex = -1
         isOverlayOpen = false
         vinylAudioStageOpen = false
+        binding.layoutPlayerGestureHud.visibility = View.GONE
         binding.layoutPlayerOverlay.visibility = View.GONE
         binding.layoutMiniPlayer.visibility = View.GONE
         videoAdapter?.notifyDataSetChanged()
@@ -2818,6 +3092,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         autoPlay: Boolean,
         startSeekMs: Int = 0
     ) {
+        cancelUpNextCountdown()
         val item = currentPlaylist.getOrNull(index) ?: return
         currentMedia?.let { prev ->
             if (isPrepared && !prev.isAudio) {
@@ -2977,7 +3252,12 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                     LoopMode.SHUFFLE -> {
                         if (currentPlaylist.size > 1) {
                             val candidates = currentPlaylist.indices.filter { it != currentIndex }
-                            playMediaItem(candidates.random(), openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+                            val pick = candidates.random()
+                            if (isOverlayOpen && !item.isAudio) {
+                                showUpNextCard(pick)
+                            } else {
+                                playMediaItem(pick, openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+                            }
                         } else {
                             stopVinylSpin()
                             updatePlayPauseIcon()
@@ -2987,7 +3267,11 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                     LoopMode.LOOP_ALL -> {
                         val nextIdx = currentIndex + 1
                         if (nextIdx in currentPlaylist.indices) {
-                            playMediaItem(nextIdx, openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+                            if (isOverlayOpen && !item.isAudio) {
+                                showUpNextCard(nextIdx)
+                            } else {
+                                playMediaItem(nextIdx, openOverlay = isOverlayOpen, autoPlay = true, startSeekMs = 0)
+                            }
                         } else {
                             stopVinylSpin()
                             binding.seekBarProgress.progress = 0

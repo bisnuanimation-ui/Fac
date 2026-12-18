@@ -39,13 +39,14 @@
         android:name=".LocalDownloaderApp"
         android:allowBackup="true"
         android:extractNativeLibs="true"
+        android:hardwareAccelerated="true"
         android:icon="@drawable/app_logo"
         android:label="@string/app_name"
         android:requestLegacyExternalStorage="true"
         android:roundIcon="@drawable/app_logo"
         android:supportsRtl="true"
         android:theme="@style/Theme.LocalDownloader"
-        android:usesCleartextTraffic="false"
+        android:usesCleartextTraffic="true"
         tools:targetApi="35">
 
         <!-- Main App Launcher (Built-in Video Player + Device Media Library) -->

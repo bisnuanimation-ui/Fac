@@ -213,11 +213,15 @@
             android:layout_weight="1">
 
             <!-- TAB 1: VIDEO -->
-            <LinearLayout
+            <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
                 android:id="@+id/tabContentVideo"
                 android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:orientation="vertical">
+                android:layout_height="match_parent">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:orientation="vertical">
 
                 <!-- History Strip -->
                 <LinearLayout
@@ -526,15 +530,20 @@
                     android:divider="@null"
                     android:dividerHeight="0dp"
                     android:paddingBottom="10dp" />
-            </LinearLayout>
+                </LinearLayout>
+            </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
             <!-- TAB 2: MUSIC (PLAYit All Songs Screen) -->
-            <LinearLayout
+            <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
                 android:id="@+id/tabContentMusic"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:orientation="vertical"
                 android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:orientation="vertical">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -656,14 +665,20 @@
                     android:layout_weight="1"
                     android:divider="@color/divider_subtle"
                     android:dividerHeight="1dp" />
-            </LinearLayout>
+                </LinearLayout>
+            </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
             <!-- TAB 3: DOWNLOAD (Paste Video Link Downloader) -->
-            <ScrollView
+            <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
                 android:id="@+id/tabContentDownload"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:visibility="gone">
+
+                <ScrollView
+                    android:id="@+id/scrollDownload"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -850,7 +865,8 @@
                         android:layout_marginTop="14dp"
                         android:visibility="gone" />
                 </LinearLayout>
-            </ScrollView>
+                </ScrollView>
+            </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
             <!-- PRIVACY VAULT (Accessible via ME -> Privacy) -->
             <LinearLayout
@@ -2208,6 +2224,165 @@
                     android:textSize="11sp"
                     android:textStyle="bold" />
             </LinearLayout>
+
+            <!-- PLAYit Center Gesture HUD (Swipe Left=Brightness, Right=Volume, Horizontal=Seek) -->
+            <LinearLayout
+                android:id="@+id/layoutPlayerGestureHud"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:background="#B3101216"
+                android:gravity="center"
+                android:minWidth="136dp"
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingVertical="14dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/ivPlayerGestureIcon"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:contentDescription="Gesture"
+                    android:src="@drawable/ic_volume_on"
+                    app:tint="#FFFFFF" />
+
+                <ProgressBar
+                    android:id="@+id/pbPlayerGesture"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="112dp"
+                    android:layout_height="5dp"
+                    android:layout_marginTop="10dp"
+                    android:max="100"
+                    android:progress="60"
+                    android:progressTint="#FFFFFF" />
+
+                <TextView
+                    android:id="@+id/tvPlayerGestureValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="60"
+                    android:textColor="#FFFFFF"
+                    android:textSize="20sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- PLAYit Up Next Overlay Card (Shown on video completion) -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/layoutUpNextOverlay"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:layout_marginHorizontal="24dp"
+                android:visibility="gone"
+                app:cardBackgroundColor="#E614161B"
+                app:cardCornerRadius="16dp"
+                app:cardElevation="0dp"
+                app:strokeColor="#33FFFFFF"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="288dp"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Up Next"
+                            android:textColor="#FFFFFF"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvUpNextCountdown"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Next in 3s"
+                            android:textColor="@color/accent_green"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:id="@+id/ivUpNextThumb"
+                            android:layout_width="86dp"
+                            android:layout_height="52dp"
+                            android:background="#000000"
+                            android:contentDescription="Next video"
+                            android:scaleType="centerCrop" />
+
+                        <TextView
+                            android:id="@+id/tvUpNextTitle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="2"
+                            android:text="Next Video"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnUpNextReplay"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="Replay"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            app:cornerRadius="9dp"
+                            app:strokeColor="#44FFFFFF" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnUpNextPlay"
+                            style="@style/Widget.Material3.Button.UnelevatedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="@color/accent_green"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="Next ▶"
+                            android:textAllCaps="false"
+                            android:textColor="@color/accent_text"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            app:cornerRadius="9dp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
         </FrameLayout>
 
         <!-- Top Player Bar Overlay: Back | Title | HDR | CC | Headphones | Queue | More ⋮ -->

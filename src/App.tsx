@@ -1,5 +1,6 @@
-import {useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type PointerEvent as ReactPointerEvent} from 'react';
 import {
+  ArrowDown,
   ArrowDownUp,
   ArrowLeft,
   ArrowLeftRight,
@@ -39,6 +40,7 @@ import {
   Play,
   Plus,
   Ratio,
+  RefreshCw,
   Repeat,
   RotateCcw,
   Scissors,
@@ -589,6 +591,7 @@ export default function App() {
       return 0;
     }
   });
+  const unityDownloadCountRef = useRef<number>(unityDownloadCount);
   const [adGatePhase, setAdGatePhase] = useState<'idle' | 'countdown' | 'interstitial' | 'rewarded'>('idle');
   const [adCountdownSec, setAdCountdownSec] = useState<number>(UNITY_PRE_AD_SECONDS);
   const [interstitialSkipSec, setInterstitialSkipSec] = useState<number>(3);
@@ -601,6 +604,46 @@ export default function App() {
     apkUrl: string;
   } | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+
+  // Pull-to-Refresh & PLAYit Player Gesture HUD / Up Next State
+  const [pullRefreshPx, setPullRefreshPx] = useState(0);
+  const [isRefreshingApp, setIsRefreshingApp] = useState(false);
+  const pullStartYRef = useRef<number | null>(null);
+  const pullActiveRef = useRef(false);
+
+  const [playerVolume, setPlayerVolume] = useState(85);
+  const [gestureHud, setGestureHud] = useState<{
+    kind: 'brightness' | 'volume' | 'seek';
+    pct: number;
+    label: string;
+  } | null>(null);
+  const gestureHudTimerRef = useRef<number | null>(null);
+  const playerGestureRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    downX: number;
+    downY: number;
+    mode: 'none' | 'brightness' | 'volume' | 'seek';
+    startBrightness: number;
+    startVolume: number;
+    startTime: number;
+    previewTime: number;
+    rectW: number;
+    rectH: number;
+  }>({
+    active: false,
+    pointerId: -1,
+    downX: 0,
+    downY: 0,
+    mode: 'none',
+    startBrightness: 100,
+    startVolume: 85,
+    startTime: 0,
+    previewTime: 0,
+    rectW: 360,
+    rectH: 360,
+  });
+  const [upNextCard, setUpNextCard] = useState<{nextIndex: number; secondsLeft: number} | null>(null);
 
   const currentItem = currentIndex >= 0 ? items[currentIndex] ?? null : null;
 
@@ -686,13 +729,14 @@ export default function App() {
     return () => window.clearInterval(tick);
   }, [sleepEndsAt, showToast]);
 
-  // Sync playbackRate & mute on master audio/video element
+  // Sync playbackRate, volume & mute on master audio/video element
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
     el.playbackRate = playbackSpeed;
+    el.volume = Math.max(0, Math.min(1, playerVolume / 100));
     el.muted = isMuted;
-  }, [playbackSpeed, isMuted, currentIndex]);
+  }, [playbackSpeed, isMuted, playerVolume, currentIndex]);
 
   // Auto-hide Continue From Where You Stopped banner
   useEffect(() => {
@@ -766,6 +810,7 @@ export default function App() {
     (idx: number, openPlayer = true, startFromZero = false) => {
       const target = itemsRef.current[idx];
       if (!target) return;
+      setUpNextCard(null);
       setCurrentIndex(idx);
       setAbStart(null);
       setAbEnd(null);
@@ -1171,6 +1216,7 @@ export default function App() {
   }
 
   async function handleFetchDownloadUrl(explicitUrl?: string) {
+    if (downloadFetching) return;
     const raw = (explicitUrl ?? downloadUrlInput).trim();
     const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
     const cleanUrl = urlMatch ? urlMatch[0].replace(/[),.;]+$/, '') : raw;
@@ -1261,19 +1307,16 @@ export default function App() {
   // Unity Ads Pre-Download Countdown Timer (1-5s with X cancel button, then BP_Interstitial_Android)
   useEffect(() => {
     if (adGatePhase !== 'countdown') return;
-    const timer = window.setInterval(() => {
-      setAdCountdownSec((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(timer);
-          setInterstitialSkipSec(3);
-          setAdGatePhase('interstitial');
-          return 0;
-        }
-        return prev - 1;
-      });
+    if (adCountdownSec <= 0) {
+      setInterstitialSkipSec(3);
+      setAdGatePhase('interstitial');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setAdCountdownSec((s) => Math.max(0, s - 1));
     }, 1000);
-    return () => window.clearInterval(timer);
-  }, [adGatePhase]);
+    return () => window.clearTimeout(timer);
+  }, [adGatePhase, adCountdownSec]);
 
   // Unity Ads Interstitial / Rewarded Test Ad Skip Timer
   useEffect(() => {
@@ -1286,9 +1329,10 @@ export default function App() {
   }, [adGatePhase, interstitialSkipSec]);
 
   function handleCancelAdGate() {
+    const hadDownload = Boolean(pendingAdDownload);
     setAdGatePhase('idle');
     setPendingAdDownload(null);
-    showToast('Download cancelled.');
+    showToast(hadDownload ? 'Download cancelled.' : 'Ad closed.');
   }
 
   function handleCompleteAdGate() {
@@ -1297,6 +1341,8 @@ export default function App() {
     setPendingAdDownload(null);
     if (queued) {
       executeActualDownload(queued.opt, queued.kind);
+    } else {
+      showToast('Sponsor preview completed.');
     }
   }
 
@@ -1304,8 +1350,9 @@ export default function App() {
     opt: {url: string; format: string; label: string; audioUrl?: string},
     kind: 'video' | 'audio' = 'video',
   ) {
-    if (!downloadProcessResult) return;
-    const nextCount = unityDownloadCount + 1;
+    if (!downloadProcessResult || adGatePhase !== 'idle') return;
+    const nextCount = unityDownloadCountRef.current + 1;
+    unityDownloadCountRef.current = nextCount;
     setUnityDownloadCount(nextCount);
     try {
       window.localStorage.setItem(UNITY_DOWNLOAD_COUNT_KEY, String(nextCount));
@@ -1328,7 +1375,7 @@ export default function App() {
     opt: {url: string; format: string; label: string; audioUrl?: string},
     kind: 'video' | 'audio' = 'video',
   ) {
-    if (!downloadProcessResult) return;
+    if (!downloadProcessResult || adGatePhase !== 'idle') return;
     setPendingAdDownload({opt, kind});
     setInterstitialSkipSec(4);
     setAdGatePhase('rewarded');
@@ -1345,9 +1392,171 @@ export default function App() {
     showToast(`Hidden ${files.length} file(s) inside Secret Vault.`);
   }
 
+  // Up Next Auto-Advance Countdown
+  useEffect(() => {
+    if (!upNextCard) return;
+    if (upNextCard.secondsLeft <= 0) {
+      const idx = upNextCard.nextIndex;
+      setUpNextCard(null);
+      playAtIndex(idx, playerExpanded, true);
+      return;
+    }
+    const t = window.setTimeout(() => {
+      setUpNextCard((prev) => (prev ? {...prev, secondsLeft: prev.secondsLeft - 1} : null));
+    }, 1000);
+    return () => window.clearTimeout(t);
+  }, [upNextCard, playAtIndex, playerExpanded]);
+
+  const handleAppRefresh = useCallback(async () => {
+    if (isRefreshingApp) return;
+    setIsRefreshingApp(true);
+    try {
+      const [settingsRes, releaseRes] = await Promise.allSettled([
+        fetchAppRemoteSettings(),
+        fetch('https://api.github.com/repos/bisnuanimation-ui/Fac/releases/latest', {
+          headers: {Accept: 'application/vnd.github+json'},
+        }).then((r) => (r.ok ? r.json() : null)),
+      ]);
+      if (settingsRes.status === 'fulfilled') {
+        setRemoteSettings(settingsRes.value);
+      }
+      if (releaseRes.status === 'fulfilled' && releaseRes.value) {
+        const data = releaseRes.value as {
+          tag_name?: string;
+          assets?: Array<{name?: string; browser_download_url?: string}>;
+        };
+        const apkAsset = data.assets?.find((a) => (a.name || '').toLowerCase().endsWith('.apk'));
+        if (apkAsset?.browser_download_url) {
+          setLatestApkRelease({
+            versionLabel: data.tag_name || 'Latest',
+            apkUrl: apkAsset.browser_download_url,
+          });
+        }
+      }
+      setDownloadFetchError(null);
+      showToast('App refreshed');
+    } finally {
+      window.setTimeout(() => {
+        setIsRefreshingApp(false);
+        setPullRefreshPx(0);
+      }, 450);
+    }
+  }, [isRefreshingApp, showToast]);
+
+  function handlePlayerPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    if (!playerExpanded || !currentItem || currentItem.isAudioOnly || screenOffMode) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors
+    }
+    playerGestureRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      downX: e.clientX - rect.left,
+      downY: e.clientY - rect.top,
+      mode: 'none',
+      startBrightness: brightness,
+      startVolume: isMuted ? 0 : playerVolume,
+      startTime: videoRef.current?.currentTime ?? currentTime,
+      previewTime: videoRef.current?.currentTime ?? currentTime,
+      rectW: Math.max(rect.width, 240),
+      rectH: Math.max(rect.height, 200),
+    };
+  }
+
+  function handlePlayerPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    const g = playerGestureRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+    if (playerLocked) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const curX = e.clientX - rect.left;
+    const curY = e.clientY - rect.top;
+    const dx = curX - g.downX;
+    const dy = curY - g.downY;
+
+    if (g.mode === 'none') {
+      if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+        if (Math.abs(dx) > Math.abs(dy)) {
+          g.mode = 'seek';
+        } else if (g.downX < g.rectW * 0.5) {
+          g.mode = 'brightness';
+        } else {
+          g.mode = 'volume';
+        }
+        if (gestureHudTimerRef.current !== null) {
+          window.clearTimeout(gestureHudTimerRef.current);
+          gestureHudTimerRef.current = null;
+        }
+      }
+    }
+
+    if (g.mode === 'brightness') {
+      const deltaPct = Math.round((-dy / (g.rectH * 0.65)) * 100);
+      const nextB = Math.max(35, Math.min(135, g.startBrightness + deltaPct));
+      setBrightness(nextB);
+      const displayPct = Math.round(((nextB - 35) / 100) * 100);
+      setGestureHud({kind: 'brightness', pct: Math.max(5, Math.min(100, displayPct)), label: `${displayPct}`});
+    } else if (g.mode === 'volume') {
+      const deltaPct = Math.round((-dy / (g.rectH * 0.65)) * 100);
+      const nextV = Math.max(0, Math.min(100, g.startVolume + deltaPct));
+      setPlayerVolume(nextV);
+      setIsMuted(nextV === 0);
+      if (videoRef.current) {
+        videoRef.current.volume = nextV / 100;
+        videoRef.current.muted = nextV === 0;
+      }
+      setGestureHud({kind: 'volume', pct: nextV, label: `${nextV}`});
+    } else if (g.mode === 'seek') {
+      const totalDur = duration || currentItem?.durationSec || 0;
+      if (totalDur > 0) {
+        const spanSec = Math.min(totalDur, 120);
+        const deltaSec = (dx / g.rectW) * spanSec;
+        const targetSec = Math.max(0, Math.min(totalDur, g.startTime + deltaSec));
+        g.previewTime = targetSec;
+        const diffSec = targetSec - g.startTime;
+        const sign = diffSec >= 0 ? '+' : '-';
+        const label = `${formatDuration(targetSec)} [${sign}${formatDuration(Math.abs(diffSec))}]`;
+        const pct = Math.round((targetSec / totalDur) * 100);
+        setCurrentTime(targetSec);
+        setGestureHud({kind: 'seek', pct, label});
+      }
+    }
+  }
+
+  function handlePlayerPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    const g = playerGestureRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+    g.active = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+
+    if (g.mode === 'none') {
+      setPlayerControlsVisible((v) => !v);
+      return;
+    }
+
+    if (g.mode === 'seek' && videoRef.current && (duration || currentItem?.durationSec || 0) > 0) {
+      videoRef.current.currentTime = g.previewTime;
+    }
+    if (gestureHudTimerRef.current !== null) {
+      window.clearTimeout(gestureHudTimerRef.current);
+    }
+    gestureHudTimerRef.current = window.setTimeout(() => {
+      setGestureHud(null);
+      gestureHudTimerRef.current = null;
+    }, 750);
+  }
+
   function togglePlayPause() {
     const el = videoRef.current;
     if (!el || !currentItem) return;
+    setUpNextCard(null);
     if (el.paused) void el.play().catch(() => {});
     else el.pause();
   }
@@ -1834,8 +2043,100 @@ export default function App() {
   return (
     <div
       style={shellBackgroundStyle}
+      onTouchStart={(e) => {
+        if (playerExpanded || isRefreshingApp || window.scrollY > 2) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select, button, a')) return;
+        pullStartYRef.current = e.touches[0]?.clientY ?? null;
+        pullActiveRef.current = true;
+      }}
+      onTouchMove={(e) => {
+        if (!pullActiveRef.current || pullStartYRef.current === null || playerExpanded || isRefreshingApp) return;
+        if (window.scrollY > 2) {
+          pullActiveRef.current = false;
+          setPullRefreshPx(0);
+          return;
+        }
+        const curY = e.touches[0]?.clientY ?? pullStartYRef.current;
+        const dy = curY - pullStartYRef.current;
+        if (dy > 8) {
+          setPullRefreshPx(Math.min(82, Math.round(dy * 0.45)));
+        } else {
+          setPullRefreshPx(0);
+        }
+      }}
+      onTouchEnd={() => {
+        if (!pullActiveRef.current) return;
+        pullActiveRef.current = false;
+        pullStartYRef.current = null;
+        if (pullRefreshPx >= 52) {
+          setPullRefreshPx(54);
+          void handleAppRefresh();
+        } else {
+          setPullRefreshPx(0);
+        }
+      }}
+      onPointerDown={(e) => {
+        if (e.pointerType !== 'mouse' || e.button !== 0) return;
+        if (playerExpanded || isRefreshingApp || window.scrollY > 2) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select, button, a')) return;
+        pullStartYRef.current = e.clientY;
+        pullActiveRef.current = true;
+      }}
+      onPointerMove={(e) => {
+        if (e.pointerType !== 'mouse' || !pullActiveRef.current || pullStartYRef.current === null || playerExpanded || isRefreshingApp) return;
+        if ((e.buttons & 1) !== 1) {
+          pullActiveRef.current = false;
+          setPullRefreshPx(0);
+          return;
+        }
+        const dy = e.clientY - pullStartYRef.current;
+        if (dy > 10) {
+          setPullRefreshPx(Math.min(82, Math.round(dy * 0.45)));
+        } else {
+          setPullRefreshPx(0);
+        }
+      }}
+      onPointerUp={() => {
+        if (!pullActiveRef.current) return;
+        pullActiveRef.current = false;
+        pullStartYRef.current = null;
+        if (pullRefreshPx >= 52) {
+          setPullRefreshPx(54);
+          void handleAppRefresh();
+        } else {
+          setPullRefreshPx(0);
+        }
+      }}
       className="min-h-[100dvh] w-full flex flex-col pb-[74px]"
     >
+      {/* Pull-to-Refresh Indicator (Swipe down from top to refresh) */}
+      {(pullRefreshPx > 6 || isRefreshingApp) && (
+        <div
+          style={{
+            height: `${isRefreshingApp ? 46 : pullRefreshPx}px`,
+            color: theme.accent,
+          }}
+          className="w-full max-w-[960px] mx-auto px-4 flex items-center justify-center gap-2 overflow-hidden transition-[height] duration-150"
+        >
+          {isRefreshingApp ? (
+            <>
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              <span className="text-[12px] font-semibold">Refreshing…</span>
+            </>
+          ) : (
+            <>
+              <ArrowDown
+                className={`w-4 h-4 transition-transform ${pullRefreshPx >= 52 ? 'rotate-180' : ''}`}
+              />
+              <span className="text-[12px] font-semibold">
+                {pullRefreshPx >= 52 ? 'Release to refresh' : 'Pull down to refresh'}
+              </span>
+            </>
+          )}
+        </div>
+      )}
       {/* Hidden Input Elements */}
       <input
         ref={fileInputRef}
@@ -2553,10 +2854,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                if (adGatePhase !== 'idle') return;
                 if (downloadProcessResult?.options[0]) {
                   handleTriggerRewardedDownload(downloadProcessResult.options[0], 'video');
                 } else {
-                  showToast(`Unity Banner (${UNITY_TEST_MODE ? 'Test Mode' : 'Live'}) · ID ${UNITY_GAME_ID}`);
+                  setPendingAdDownload(null);
+                  setInterstitialSkipSec(3);
+                  setAdGatePhase('interstitial');
                 }
               }}
               style={{backgroundColor: theme.surface, borderColor: theme.border}}
@@ -3236,13 +3540,13 @@ export default function App() {
           </div>
         )}
 
-        {/* Center Fullscreen Viewport (Tap anywhere on video to hide/show all controls) */}
+        {/* Center Fullscreen Viewport (Swipe Left=Brightness, Right=Volume, Horizontal=Seek, Tap=Toggle UI) */}
         <div
-          onClick={() => {
-            if (!playerExpanded || !currentItem || currentItem.isAudioOnly || screenOffMode) return;
-            setPlayerControlsVisible((v) => !v);
-          }}
-          className="w-full h-full relative flex items-center justify-center bg-black overflow-hidden cursor-pointer"
+          onPointerDown={handlePlayerPointerDown}
+          onPointerMove={handlePlayerPointerMove}
+          onPointerUp={handlePlayerPointerUp}
+          onPointerCancel={handlePlayerPointerUp}
+          className="w-full h-full relative flex items-center justify-center bg-black overflow-hidden cursor-pointer touch-none select-none"
         >
           {/* Single Persistent Master <video> Element */}
           <video
@@ -3292,15 +3596,29 @@ export default function App() {
               if (loopMode === 'shuffle') {
                 const others = queueIndices.filter((idx) => idx !== currentIndex);
                 const pick = others[Math.floor(Math.random() * others.length)] ?? queueIndices[0];
-                playAtIndex(pick, !isAudio && playerExpanded, true);
+                if (playerExpanded && !isAudio) {
+                  setUpNextCard({nextIndex: pick, secondsLeft: 3});
+                } else {
+                  playAtIndex(pick, !isAudio && playerExpanded, true);
+                }
                 return;
               }
               const posInQueue = queueIndices.indexOf(currentIndex);
               const nextQueuePos = posInQueue + 1;
               if (nextQueuePos < queueIndices.length) {
-                playAtIndex(queueIndices[nextQueuePos], !isAudio && playerExpanded, true);
+                const pick = queueIndices[nextQueuePos];
+                if (playerExpanded && !isAudio) {
+                  setUpNextCard({nextIndex: pick, secondsLeft: 3});
+                } else {
+                  playAtIndex(pick, !isAudio && playerExpanded, true);
+                }
               } else if (loopMode === 'loopAll') {
-                playAtIndex(queueIndices[0], !isAudio && playerExpanded, true);
+                const pick = queueIndices[0];
+                if (playerExpanded && !isAudio) {
+                  setUpNextCard({nextIndex: pick, secondsLeft: 3});
+                } else {
+                  playAtIndex(pick, !isAudio && playerExpanded, true);
+                }
               } else {
                 setIsPlaying(false);
               }
@@ -3460,10 +3778,98 @@ export default function App() {
               </>
             ) : null}
 
+            {/* PLAYit Center Swipe Gesture HUD (Left=Brightness, Right=Volume, Horizontal=Seek) */}
+            {playerExpanded && gestureHud && (
+              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+                <div className="min-w-[136px] rounded-2xl bg-[#101216]/85 border border-white/15 px-5 py-3.5 flex flex-col items-center gap-2 backdrop-blur-sm">
+                  {gestureHud.kind === 'brightness' ? (
+                    <Sun className="w-7 h-7 text-[#FBBF24]" />
+                  ) : gestureHud.kind === 'volume' ? (
+                    gestureHud.pct === 0 ? (
+                      <VolumeX className="w-7 h-7 text-[#F43F5E]" />
+                    ) : (
+                      <Volume2 className="w-7 h-7 text-white" />
+                    )
+                  ) : (
+                    <ArrowLeftRight style={{color: theme.accent}} className="w-7 h-7" />
+                  )}
+                  <div className="w-28 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      style={{width: `${gestureHud.pct}%`, backgroundColor: theme.accent}}
+                      className="h-full rounded-full"
+                    />
+                  </div>
+                  <span className="text-[19px] font-bold text-white tabular-nums">{gestureHud.label}</span>
+                </div>
+              </div>
+            )}
+
+            {/* PLAYit Up Next Overlay Card (Matches 00:19 of Screen Recording) */}
+            {playerExpanded && upNextCard && items[upNextCard.nextIndex] && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs"
+              >
+                <div className="w-full max-w-[300px] rounded-2xl bg-[#14161B]/95 border border-white/15 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[13px] font-bold text-white">Up Next</span>
+                    <span style={{color: theme.accent}} className="text-[11px] font-bold tabular-nums">
+                      Next in {upNextCard.secondsLeft}s
+                    </span>
+                  </div>
+                  <div className="mt-2.5 flex items-center gap-2.5">
+                    {items[upNextCard.nextIndex].thumbnailUrl ? (
+                      <img
+                        src={items[upNextCard.nextIndex].thumbnailUrl!}
+                        alt={items[upNextCard.nextIndex].title}
+                        className="w-20 h-12 rounded-lg object-cover bg-black shrink-0"
+                      />
+                    ) : (
+                      <div className="w-20 h-12 rounded-lg bg-black flex items-center justify-center shrink-0">
+                        <Film className="w-5 h-5 opacity-60" />
+                      </div>
+                    )}
+                    <p className="text-[12px] font-semibold text-white line-clamp-2 flex-1">
+                      {items[upNextCard.nextIndex].title}
+                    </p>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUpNextCard(null);
+                        if (videoRef.current) {
+                          videoRef.current.currentTime = 0;
+                          void videoRef.current.play().catch(() => {});
+                        }
+                      }}
+                      className="min-h-[36px] rounded-xl border border-white/25 text-[12px] font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> Replay
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idx = upNextCard.nextIndex;
+                        setUpNextCard(null);
+                        playAtIndex(idx, true, true);
+                      }}
+                      style={{backgroundColor: theme.accent, color: theme.accentText}}
+                      className="min-h-[36px] rounded-xl text-[12px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      Next <SkipForward className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Resume Banner */}
             {playerExpanded && currentItem && resumeBannerSec !== null && !playerLocked && playerControlsVisible && (
               <div
                 onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
                 className="absolute bottom-28 left-3 right-3 sm:left-auto sm:right-auto bg-black/85 border border-white/15 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3 z-20"
               >
                 <span className="text-[12px]">
@@ -4290,16 +4696,16 @@ export default function App() {
         </div>
       )}
 
-      {/* Unity Interstitial / Rewarded Ad Stage (matches BP_Interstitial_Android / BP_Rewarded_Android) */}
+      {/* Unity Interstitial / Rewarded Ad Stage (matches BP_Interstitial_Android / BP_Rewarded_Android with visual creative card instead of empty black backdrop) */}
       {(adGatePhase === 'interstitial' || adGatePhase === 'rewarded') && (
-        <div className="fixed inset-0 z-50 bg-black/95 text-white flex flex-col justify-between p-5">
+        <div className="fixed inset-0 z-50 bg-[#0B0E14]/90 backdrop-blur-md text-white flex flex-col justify-between p-5">
           <div className="max-w-[520px] w-full mx-auto flex items-center justify-between">
-            <span className="text-[12px] text-[#9BA0A8]">
+            <span className="text-[12px] text-[#B8C0CC] font-medium">
               Unity Ads · {adGatePhase === 'rewarded' ? 'BP_Rewarded_Android' : 'BP_Interstitial_Android'} ·{' '}
               {UNITY_TEST_MODE ? 'Test Mode' : 'Live'}
             </span>
             {interstitialSkipSec > 0 ? (
-              <span className="min-h-[40px] px-3 rounded-lg bg-white/10 text-[12px] font-semibold flex items-center tabular-nums">
+              <span className="min-h-[40px] px-3 rounded-lg bg-white/15 text-[12px] font-semibold flex items-center tabular-nums">
                 Skip in {interstitialSkipSec}s
               </span>
             ) : (
@@ -4309,51 +4715,69 @@ export default function App() {
                 style={{backgroundColor: theme.accent, color: theme.accentText}}
                 className="min-h-[40px] px-3.5 rounded-lg text-[12px] font-bold flex items-center gap-1 cursor-pointer"
               >
-                <X className="w-4 h-4" /> Close &amp; Download
+                <X className="w-4 h-4" /> {pendingAdDownload ? 'Close & Download' : 'Close Ad'}
               </button>
             )}
           </div>
 
           <div
             style={{backgroundColor: theme.surface, borderColor: theme.border}}
-            className="max-w-[440px] w-full mx-auto rounded-2xl border p-6 text-center flex flex-col items-center gap-3"
+            className="max-w-[440px] w-full mx-auto rounded-2xl border overflow-hidden flex flex-col"
           >
-            <img
-              src={APP_LOGO_SRC}
-              alt="Unity Ads Test Preview"
-              className="w-16 h-16 rounded-2xl object-cover border border-white/10"
-            />
-            <h3 className="text-[18px] font-bold">
-              {adGatePhase === 'rewarded' ? 'Priority Download Reward' : 'Unity Test Interstitial Ad'}
-            </h3>
-            <p className="text-[13px] text-[#9BA0A8] leading-relaxed">
-              Game ID {UNITY_GAME_ID} · Inside the Android APK, this slot displays real Unity Ads before starting the queued download automatically.
-            </p>
-            <button
-              type="button"
-              disabled={interstitialSkipSec > 0}
-              onClick={handleCompleteAdGate}
-              style={
-                interstitialSkipSec > 0
-                  ? undefined
-                  : {backgroundColor: theme.accent, color: theme.accentText}
-              }
-              className="mt-2 w-full min-h-[46px] rounded-xl bg-white/10 text-[13px] font-bold disabled:opacity-50 cursor-pointer"
-            >
-              {interstitialSkipSec > 0
-                ? `Please wait ${interstitialSkipSec}s…`
-                : 'Continue to Download'}
-            </button>
+            {/* Visual Test Creative Banner Stage so preview never looks like a dead black screen */}
+            <div className="relative p-6 bg-gradient-to-br from-[#1A2738] via-[#131C2A] to-[#0E1622] border-b border-white/10 flex flex-col items-center text-center gap-2.5">
+              <div className="flex items-center gap-2 text-[11px] font-bold tracking-wide uppercase text-[#93C5FD]">
+                <span>Unity Ads Test Creative</span>
+                <span>·</span>
+                <span>ID {UNITY_GAME_ID}</span>
+              </div>
+              <img
+                src={APP_LOGO_SRC}
+                alt="Unity Ads Test Preview"
+                className="w-16 h-16 rounded-2xl object-cover border border-white/20"
+              />
+              <h3 className="text-[18px] font-bold text-white">
+                {adGatePhase === 'rewarded' ? 'Priority Download Reward' : 'Unity Test Interstitial Ad'}
+              </h3>
+              <p className="text-[12px] text-[#CBD5E1] leading-relaxed max-w-[340px]">
+                {UNITY_TEST_MODE
+                  ? 'Test Mode active: web preview simulates the Unity Ads screen. Real video/interactive ads render inside the compiled Android APK.'
+                  : 'Sponsor message displayed before starting your queued download.'}
+              </p>
+            </div>
+
+            <div className="p-5 flex flex-col gap-2.5">
+              <button
+                type="button"
+                disabled={interstitialSkipSec > 0}
+                onClick={handleCompleteAdGate}
+                style={
+                  interstitialSkipSec > 0
+                    ? undefined
+                    : {backgroundColor: theme.accent, color: theme.accentText}
+                }
+                className="w-full min-h-[46px] rounded-xl bg-white/10 text-[13px] font-bold disabled:opacity-60 cursor-pointer"
+              >
+                {interstitialSkipSec > 0
+                  ? `Please wait ${interstitialSkipSec}s…`
+                  : pendingAdDownload
+                    ? 'Continue to Download'
+                    : 'Continue'}
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelAdGate}
+                className="w-full min-h-[38px] rounded-xl text-[12px] text-[#9BA0A8] hover:text-white cursor-pointer"
+              >
+                {pendingAdDownload ? 'Cancel Download' : 'Close Preview'}
+              </button>
+            </div>
           </div>
 
-          <div className="max-w-[520px] w-full mx-auto flex justify-center">
-            <button
-              type="button"
-              onClick={handleCancelAdGate}
-              className="min-h-[40px] px-4 text-[12px] text-[#9BA0A8] hover:text-white cursor-pointer"
-            >
-              Cancel Download
-            </button>
+          <div className="max-w-[520px] w-full mx-auto text-center">
+            <span className="text-[11px] text-[#9BA0A8]">
+              Tip: If Unity Ads appears black inside Android APK, pull down to refresh ads or verify internet connection.
+            </span>
           </div>
         </div>
       )}

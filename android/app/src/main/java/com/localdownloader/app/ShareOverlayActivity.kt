@@ -40,6 +40,7 @@ class ShareOverlayActivity : AppCompatActivity() {
     private var pendingClipboardRead = false
     private var sheetOpened = false
     private var downloadStarted = false
+    private var runningAdGate = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -158,7 +159,7 @@ class ShareOverlayActivity : AppCompatActivity() {
         }
 
         dialog.setOnDismissListener {
-            if (!isFinishing) {
+            if (!runningAdGate && !isFinishing) {
                 closeBackToSource()
             }
         }
@@ -182,8 +183,20 @@ class ShareOverlayActivity : AppCompatActivity() {
                             ?: DownloadPrefs.getDefaultQuality(this@ShareOverlayActivity)
                     }
                     DownloadPrefs.setDefaultQuality(this@ShareOverlayActivity, savedHeight)
-                    startDownloadService(metadata.resolvedUrl, selectedOption)
+                    runningAdGate = true
                     dialog.dismiss()
+                    UnityAdsManager.runDownloadWithAdGate(
+                        activity = this@ShareOverlayActivity,
+                        onProceedDownload = {
+                            runningAdGate = false
+                            startDownloadService(metadata.resolvedUrl, selectedOption)
+                            closeBackToSource()
+                        },
+                        onCancelled = {
+                            runningAdGate = false
+                            closeBackToSource()
+                        }
+                    )
                 }
 
                 val savedDefault = DownloadPrefs.getDefaultQuality(this@ShareOverlayActivity)
