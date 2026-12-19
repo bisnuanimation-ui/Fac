@@ -77,36 +77,8 @@ class DownloadService : Service() {
         }
 
         fun showQuickDownloadNotification(context: Context, url: String) {
-            val downloadIntent = Intent(context, DownloadService::class.java).apply {
-                action = ACTION_START_DOWNLOAD
-                putExtra(EXTRA_URL, url)
-                putExtra(
-                    EXTRA_FORMAT,
-                    "best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best"
-                )
-                putExtra(EXTRA_IS_AUDIO, false)
-                putExtra(EXTRA_EXT, "mp4")
-                putExtra(EXTRA_LABEL, "Video · HD (720p)")
-            }
-
-            // Use getForegroundService on Android 8+ so tapping Download works even when the app is closed
-            val downloadPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(
-                    context,
-                    url.hashCode(),
-                    downloadIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            } else {
-                PendingIntent.getService(
-                    context,
-                    url.hashCode(),
-                    downloadIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            }
-
-            // Open transparent ShareOverlayActivity directly instead of full MainActivity
+            // Open transparent ShareOverlayActivity directly so every download passes through
+            // the shared UnityAdsManager 2-download ad gate counter.
             val openIntent = Intent(context, ShareOverlayActivity::class.java).apply {
                 action = Intent.ACTION_SEND
                 type = "text/plain"
@@ -119,6 +91,7 @@ class DownloadService : Service() {
                 openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val downloadPendingIntent = openPendingIntent
 
             val logo = loadLogoBitmap(context)
             val notif = NotificationCompat.Builder(context, LocalDownloaderApp.DOWNLOAD_CHANNEL_ID)

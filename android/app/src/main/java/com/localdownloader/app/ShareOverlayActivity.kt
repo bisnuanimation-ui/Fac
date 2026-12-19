@@ -85,12 +85,23 @@ class ShareOverlayActivity : AppCompatActivity() {
     }
 
     private fun handleResolvedUrl(url: String) {
-        // If user enabled "Auto-download with saved quality", skip the sheet completely
-        // and stay right inside YouTube!
+        // If user enabled "Auto-download with saved quality", skip the format sheet
+        // but still pass through the shared Unity Ads 2-download counter gate.
         if (DownloadPrefs.isAutoDownloadEnabled(this)) {
             val savedOption = DownloadPrefs.formatOptionFor(this, DownloadPrefs.getDefaultQuality(this))
-            startDownloadService(url, savedOption)
-            closeBackToSource()
+            runningAdGate = true
+            UnityAdsManager.runDownloadWithAdGate(
+                activity = this,
+                onProceedDownload = {
+                    runningAdGate = false
+                    startDownloadService(url, savedOption)
+                    closeBackToSource()
+                },
+                onCancelled = {
+                    runningAdGate = false
+                    closeBackToSource()
+                }
+            )
             return
         }
         showOverlaySheet(url)

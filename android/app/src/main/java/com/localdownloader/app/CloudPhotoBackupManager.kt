@@ -400,6 +400,11 @@ object CloudPhotoBackupManager {
                     message = if (isDup) "ছবিটি আগেই ক্লাউডে সংরক্ষিত আছে ($serialLabel)।"
                     else "ছবি ক্লাউডে সংরক্ষিত হয়েছে ($serialLabel)।"
                 )
+            } else if (code == 404) {
+                CloudBackupUploadResult(
+                    success = false,
+                    message = "ক্লাউড সার্ভার এখনো Publish করা হয়নি (HTTP 404)। AI Studio থেকে অ্যাপটি Publish করুন।"
+                )
             } else if (code == 503) {
                 CloudBackupUploadResult(
                     success = false,
