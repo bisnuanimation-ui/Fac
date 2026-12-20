@@ -11,6 +11,12 @@ object DownloadPrefs {
     private const val PREFS_NAME = "download_prefs"
     private const val KEY_DEFAULT_QUALITY = "default_quality_height" // -1 means Audio MP3
     private const val KEY_AUTO_DOWNLOAD_SAVED = "auto_download_saved_quality"
+    private const val KEY_STORAGE_MODE = "download_storage_mode"
+    private const val KEY_SD_CARD_TREE_URI = "sd_card_tree_uri"
+    private const val KEY_SD_CARD_LABEL = "sd_card_label"
+
+    const val STORAGE_PHONE = "phone"
+    const val STORAGE_SD_CARD = "sd_card"
 
     const val QUALITY_AUTO = 0
     const val QUALITY_AUDIO_MP3 = -1
@@ -18,6 +24,75 @@ object DownloadPrefs {
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun getStorageMode(context: Context): String {
+        val raw = prefs(context).getString(KEY_STORAGE_MODE, STORAGE_PHONE)
+        return if (raw == STORAGE_SD_CARD) STORAGE_SD_CARD else STORAGE_PHONE
+    }
+
+    fun setStorageMode(context: Context, mode: String) {
+        val normalized = if (mode == STORAGE_SD_CARD) STORAGE_SD_CARD else STORAGE_PHONE
+        prefs(context).edit().putString(KEY_STORAGE_MODE, normalized).apply()
+    }
+
+    fun getSdCardTreeUri(context: Context): String? {
+        return prefs(context).getString(KEY_SD_CARD_TREE_URI, null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun setSdCardTreeUri(context: Context, uriString: String?) {
+        prefs(context).edit().putString(KEY_SD_CARD_TREE_URI, uriString.orEmpty()).apply()
+    }
+
+    fun getSdCardLabel(context: Context): String {
+        return prefs(context).getString(KEY_SD_CARD_LABEL, null)?.takeIf { it.isNotBlank() }
+            ?: "SD Card"
+    }
+
+    fun setSdCardLabel(context: Context, label: String) {
+        prefs(context).edit().putString(KEY_SD_CARD_LABEL, label.ifBlank { "SD Card" }).apply()
+    }
+
+    fun hasPersistedSdPermission(context: Context, uriString: String?): Boolean {
+        if (uriString.isNullOrBlank()) return false
+        return try {
+            val target = android.net.Uri.parse(uriString)
+            context.contentResolver.persistedUriPermissions.any { perm ->
+                perm.uri == target && perm.isWritePermission
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isSdCardReady(context: Context): Boolean {
+        if (getStorageMode(context) != STORAGE_SD_CARD) return false
+        return hasPersistedSdPermission(context, getSdCardTreeUri(context))
+    }
+
+    fun getStorageSummaryLabel(context: Context): String {
+        return if (isSdCardReady(context)) {
+            "SD Card (${getSdCardLabel(context)})"
+        } else if (getStorageMode(context) == STORAGE_SD_CARD) {
+            "SD Card (Folder needed)"
+        } else {
+            "Phone Storage"
+        }
+    }
+
+    fun buildSdCardDisplayLabel(treeUri: android.net.Uri): String {
+        return try {
+            val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+            val vol = docId.substringBefore(":", missingDelimiterValue = "").trim()
+            val path = docId.substringAfter(":", missingDelimiterValue = "").trim('/').ifBlank { "Root" }
+            when {
+                vol.equals("primary", ignoreCase = true) -> "Internal/$path"
+                vol.isNotBlank() -> "SD Card/$path"
+                else -> "SD Card/$path"
+            }
+        } catch (_: Exception) {
+            "SD Card Folder"
+        }
+    }
 
     fun isAutoDownloadEnabled(context: Context): Boolean {
         return prefs(context).getBoolean(KEY_AUTO_DOWNLOAD_SAVED, false)

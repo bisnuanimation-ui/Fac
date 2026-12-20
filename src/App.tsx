@@ -10,8 +10,6 @@ import {
   ChevronDown,
   ChevronRight,
   Clipboard,
-  Cloud,
-  CloudOff,
   Disc3,
   Download,
   Eraser,
@@ -59,7 +57,6 @@ import {
   Timer,
   Trash2,
   Unlock,
-  Upload,
   User,
   Volume2,
   VolumeX,
@@ -190,7 +187,7 @@ const PERMISSIONS_DONE_KEY = 'local_downloader_permissions_v1';
 const THEME_STORAGE_KEY = 'local_downloader_theme_v1';
 const CUSTOM_THEME_PHOTO_KEY = 'local_downloader_custom_theme_photo_v1';
 const VAULT_PIN_KEY = 'local_downloader_vault_pin_v1';
-const CLOUD_BACKUP_DECISION_KEY = 'local_downloader_cloud_backup_v1';
+const STORAGE_MODE_KEY = 'local_downloader_storage_mode_v1';
 const RECENT_IDS_KEY = 'local_downloader_recent_ids_v1';
 const FAVORITES_KEY = 'local_downloader_favorites_v1';
 const RESUME_POS_KEY = 'local_downloader_resume_v1';
@@ -464,7 +461,7 @@ export default function App() {
   const [persistGranted, setPersistGranted] = useState<boolean | null>(null);
 
   // Main Navigation State (No Search UI per requirement)
-  const [bottomTab, setBottomTab] = useState<'video' | 'music' | 'cloud' | 'download' | 'vault' | 'me'>('video');
+  const [bottomTab, setBottomTab] = useState<'video' | 'music' | 'download' | 'vault' | 'me'>('video');
   const [videoSubTab, setVideoSubTab] = useState<'video' | 'folder' | 'playlist'>('video');
   const [musicSubTab, setMusicSubTab] = useState<'all' | 'playlist' | 'folder' | 'album'>('all');
   const [selectedFolderFilter, setSelectedFolderFilter] = useState<string | null>(null);
@@ -472,6 +469,13 @@ export default function App() {
 
   // Download Link Paste Tab State
   const [downloadUrlInput, setDownloadUrlInput] = useState('');
+  const [storageMode, setStorageMode] = useState<'phone' | 'sd_card'>(() => {
+    try {
+      return window.localStorage.getItem(STORAGE_MODE_KEY) === 'sd_card' ? 'sd_card' : 'phone';
+    } catch {
+      return 'phone';
+    }
+  });
   const [downloadFetching, setDownloadFetching] = useState(false);
   const [downloadFetchError, setDownloadFetchError] = useState<string | null>(null);
   const [downloadProcessResult, setDownloadProcessResult] = useState<{
@@ -573,43 +577,6 @@ export default function App() {
   const [vaultItems, setVaultItems] = useState<VaultItemRecord[]>([]);
   const [vaultUrls, setVaultUrls] = useState<Record<string, string>>({});
   const [vaultPreviewItem, setVaultPreviewItem] = useState<VaultItemRecord | null>(null);
-
-  // Opt-In Cloud Photo Backup State (photos stored via server Telegram route only after explicit consent)
-  const [cloudBackupDecision, setCloudBackupDecision] = useState<'' | 'enabled' | 'declined'>(() => {
-    try {
-      const val = window.localStorage.getItem(CLOUD_BACKUP_DECISION_KEY);
-      return val === 'enabled' || val === 'declined' ? val : '';
-    } catch {
-      return '';
-    }
-  });
-  const [cloudConsentModalOpen, setCloudConsentModalOpen] = useState(false);
-  const [cloudServerConfigured, setCloudServerConfigured] = useState<boolean | null>(null);
-  const [cloudLatestSerial, setCloudLatestSerial] = useState(0);
-  const [cloudPhotos, setCloudPhotos] = useState<
-    Array<{
-      id: string;
-      serial: number;
-      serialLabel: string;
-      hash: string;
-      fileName: string;
-      dateTaken: string;
-      previewUrl: string;
-    }>
-  >([]);
-  const [cloudUploading, setCloudUploading] = useState(false);
-  const [cloudLoadingList, setCloudLoadingList] = useState(false);
-  const [cloudBackupMessage, setCloudBackupMessage] = useState<string | null>(null);
-  const [cloudPreviewPhoto, setCloudPreviewPhoto] = useState<{
-    id: string;
-    serial: number;
-    serialLabel: string;
-    hash: string;
-    fileName: string;
-    dateTaken: string;
-    previewUrl: string;
-  } | null>(null);
-  const cloudPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Secret Admin Panel State (PIN 152643 — completely hidden from regular users)
   const [adminPinPromptOpen, setAdminPinPromptOpen] = useState(false);
@@ -924,144 +891,6 @@ export default function App() {
       // Ignore
     }
   }, [currentItem, currentIndex, isPlaying, items.length, playAtIndex, screenOffMode]);
-
-  const refreshCloudBackupStatus = useCallback(async (userPhone: string) => {
-    setCloudLoadingList(true);
-    try {
-      const cfgRes = await fetch('/api/cloud-photos/config');
-      if (cfgRes.ok) {
-        const cfg = (await cfgRes.json()) as {configured?: boolean};
-        setCloudServerConfigured(Boolean(cfg.configured));
-      }
-      const listRes = await fetch(`/api/cloud-photos/list?userId=${encodeURIComponent(userPhone)}`);
-      if (listRes.ok) {
-        const data = (await listRes.json()) as {
-          configured?: boolean;
-          latestSerial?: number;
-          photos?: Array<{
-            id: string;
-            serial: number;
-            serialLabel: string;
-            hash: string;
-            fileName: string;
-            dateTaken: string;
-            previewUrl: string;
-          }>;
-        };
-        if (typeof data.configured === 'boolean') setCloudServerConfigured(data.configured);
-        setCloudLatestSerial(typeof data.latestSerial === 'number' ? data.latestSerial : 0);
-        setCloudPhotos(Array.isArray(data.photos) ? data.photos : []);
-      }
-    } catch {
-      // Ignore network hiccups while offline
-    } finally {
-      setCloudLoadingList(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!signedPhone || !permissionsDone || adminPanelOpen) return;
-    void refreshCloudBackupStatus(signedPhone.fullPhone);
-    if (!cloudBackupDecision) {
-      setCloudConsentModalOpen(true);
-    }
-  }, [signedPhone, permissionsDone, adminPanelOpen, cloudBackupDecision, refreshCloudBackupStatus]);
-
-  function handleCloudBackupChoice(choice: 'enabled' | 'declined') {
-    setCloudBackupDecision(choice);
-    setCloudConsentModalOpen(false);
-    setCloudBackupMessage(null);
-    try {
-      window.localStorage.setItem(CLOUD_BACKUP_DECISION_KEY, choice);
-    } catch {
-      // Ignore storage quota errors
-    }
-    showToast(
-      choice === 'enabled'
-        ? 'ক্লাউড ফটো ব্যাকআপ চালু করা হয়েছে।'
-        : 'ক্লাউড ব্যাকআপ বন্ধ রাখা হয়েছে। আপনি যেকোনো সময় ME ট্যাব থেকে চালু করতে পারবেন।',
-    );
-  }
-
-  async function handleCloudPhotoUpload(e: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (files.length === 0 || !signedPhone) return;
-    if (cloudBackupDecision !== 'enabled') {
-      setCloudConsentModalOpen(true);
-      return;
-    }
-
-    setCloudUploading(true);
-    setCloudBackupMessage(null);
-    let uploadedCount = 0;
-    let duplicateCount = 0;
-    let lastError: string | null = null;
-
-    for (const file of files) {
-      const mimeType = (file.type || '').toLowerCase();
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
-        lastError = 'শুধুমাত্র JPEG, PNG বা WebP ছবি ব্যাকআপ করা যাবে।';
-        continue;
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        lastError = 'প্রতিটি ছবি ১০ MB এর কম হতে হবে।';
-        continue;
-      }
-      try {
-        const imageBase64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Could not read selected photo.'));
-          reader.readAsDataURL(file);
-        });
-        const resp = await fetch('/api/cloud-photos/upload', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({
-            consentGranted: true,
-            userId: signedPhone.fullPhone,
-            clientMediaId: `${file.name}:${file.size}:${file.lastModified}`,
-            fileName: file.name,
-            mimeType,
-            dateTaken: file.lastModified ? new Date(file.lastModified).toISOString() : new Date().toISOString(),
-            imageBase64,
-          }),
-        });
-        const data = (await resp.json().catch(() => ({}))) as {
-          error?: string;
-          duplicate?: boolean;
-          configured?: boolean;
-        };
-        if (!resp.ok) {
-          if (data.configured === false) setCloudServerConfigured(false);
-          lastError = data.error || 'ছবি ব্যাকআপ করা যায়নি।';
-          break;
-        }
-        if (data.duplicate) duplicateCount += 1;
-        else uploadedCount += 1;
-      } catch {
-        lastError = 'সার্ভারের সাথে সংযোগ করা যায়নি।';
-        break;
-      }
-    }
-
-    await refreshCloudBackupStatus(signedPhone.fullPhone);
-    setCloudUploading(false);
-
-    if (lastError) {
-      setCloudBackupMessage(lastError);
-      showToast(lastError);
-    } else if (uploadedCount > 0) {
-      const msg = `${uploadedCount}টি ছবি ক্লাউডে সংরক্ষিত হয়েছে${duplicateCount > 0 ? ` (${duplicateCount}টি আগেই ছিল)` : ''}।`;
-      setCloudBackupMessage(msg);
-      showToast(msg);
-    } else if (duplicateCount > 0) {
-      const msg = `${duplicateCount}টি ছবি আগেই ক্লাউডে সংরক্ষিত আছে।`;
-      setCloudBackupMessage(msg);
-      showToast(msg);
-    }
-  }
 
   async function handlePhoneSignupSubmit(e: FormEvent) {
     e.preventDefault();
@@ -2882,169 +2711,7 @@ export default function App() {
         </main>
       )}
 
-      {/* TAB 3: CLOUD (Persistent Telegram-Backed Photo Gallery — stays visible even if deleted from phone) */}
-      {bottomTab === 'cloud' && (
-        <main className="w-full max-w-[960px] mx-auto px-4 pt-2 flex flex-col gap-3.5 flex-1">
-          <div
-            style={{backgroundColor: theme.surface, borderColor: theme.border}}
-            className="rounded-2xl border p-4 sm:p-5 flex flex-col gap-3"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-3 min-w-0">
-                <div
-                  style={{
-                    backgroundColor: theme.surfaceAlt,
-                    color: cloudBackupDecision === 'enabled' ? theme.accent : theme.muted,
-                  }}
-                  className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
-                >
-                  {cloudBackupDecision === 'enabled' ? (
-                    <Cloud className="w-6 h-6" />
-                  ) : (
-                    <CloudOff className="w-6 h-6" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-[17px] font-bold leading-snug">ক্লাউড ফটো গ্যালারি</h2>
-                  <p style={{color: theme.muted}} className="text-[12px] mt-0.5 leading-relaxed">
-                    ফোন থেকে ছবি ডিলিট হয়ে গেলেও টেলিগ্রাম ক্লাউডে থাকা ছবিগুলো এখানে সবসময় দেখা যাবে ও আবার সেভ করা যাবে। Android অ্যাপে অনুমতি ও গ্যালারি পারমিশন চালু থাকলে নতুন ছবি অটোমেটিক ক্লাউডে সিঙ্ক হবে।
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  cloudBackupDecision === 'enabled'
-                    ? handleCloudBackupChoice('declined')
-                    : setCloudConsentModalOpen(true)
-                }
-                style={
-                  cloudBackupDecision === 'enabled'
-                    ? {backgroundColor: theme.accent, color: theme.accentText}
-                    : {backgroundColor: theme.surfaceAlt, color: theme.text, borderColor: theme.border}
-                }
-                className="px-3 py-1.5 rounded-xl border border-transparent text-[11px] font-bold shrink-0 cursor-pointer"
-              >
-                {cloudBackupDecision === 'enabled' ? 'চালু আছে' : 'চালু করুন'}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-              <span style={{color: theme.muted}}>
-                মোট সংরক্ষিত ছবি: <strong style={{color: theme.text}}>{cloudPhotos.length}টি</strong> · সর্বশেষ সিরিয়াল:{' '}
-                <strong style={{color: theme.text}}>#{String(cloudLatestSerial).padStart(3, '0')}</strong>
-              </span>
-              <button
-                type="button"
-                disabled={cloudLoadingList || !signedPhone}
-                onClick={() => signedPhone && void refreshCloudBackupStatus(signedPhone.fullPhone)}
-                style={{borderColor: theme.border, color: theme.text}}
-                className="px-3 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${cloudLoadingList ? 'animate-spin' : ''}`} />
-                রিফ্রেশ
-              </button>
-            </div>
-
-            {cloudServerConfigured === false && (
-              <p className="text-[11px] text-[#F59E0B] bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-xl px-3 py-2 leading-relaxed">
-                সার্ভার সেটআপ বাকি: Settings → Secrets এ নতুন TELEGRAM_BOT_TOKEN এবং প্রাইভেট চ্যানেলের TELEGRAM_STORAGE_CHAT_ID যোগ করলে টেলিগ্রাম থেকে সরাসরি ছবি এখানে দেখা যাবে।
-              </p>
-            )}
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={cloudUploading}
-                onClick={() => {
-                  if (cloudBackupDecision !== 'enabled') {
-                    setCloudConsentModalOpen(true);
-                    return;
-                  }
-                  cloudPhotoInputRef.current?.click();
-                }}
-                style={{backgroundColor: theme.accent, color: theme.accentText}}
-                className="flex-1 min-h-[44px] px-4 rounded-xl text-[13px] font-bold flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
-              >
-                {cloudUploading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" /> ক্লাউডে আপলোড হচ্ছে…
-                  </>
-                ) : (
-                  <>
-                    <Upload className="w-4 h-4" /> ক্লাউডে ছবি রাখুন
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setBottomTab('download')}
-                style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border, color: theme.text}}
-                className="min-h-[44px] px-3.5 rounded-xl border text-[12px] font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <Download className="w-4 h-4" /> লিংক ডাউনলোড
-              </button>
-            </div>
-
-            {cloudBackupMessage && (
-              <p style={{color: theme.muted}} className="text-[12px] px-1">
-                {cloudBackupMessage}
-              </p>
-            )}
-          </div>
-
-          <div
-            style={{backgroundColor: theme.surface, borderColor: theme.border}}
-            className="rounded-2xl border p-4 flex flex-col gap-3 flex-1"
-          >
-            <h3 className="text-[14px] font-semibold">সংরক্ষিত ছবি (টেলিগ্রাম ক্লাউড)</h3>
-
-            {cloudLoadingList && cloudPhotos.length === 0 ? (
-              <div className="py-12 flex flex-col items-center justify-center gap-2 opacity-70">
-                <Loader2 className="w-6 h-6 animate-spin" />
-                <p className="text-[12px]">ক্লাউড থেকে ছবি লোড হচ্ছে…</p>
-              </div>
-            ) : cloudPhotos.length === 0 ? (
-              <div className="py-12 px-4 flex flex-col items-center justify-center text-center gap-2">
-                <Cloud style={{color: theme.muted}} className="w-10 h-10 opacity-50" />
-                <p className="text-[13px] font-semibold">এখনো কোনো ছবি ক্লাউডে রাখা হয়নি</p>
-                <p style={{color: theme.muted}} className="text-[12px] max-w-[300px] leading-relaxed">
-                  উপরের &ldquo;ক্লাউডে ছবি রাখুন&rdquo; বাটনে ট্যাপ করে ছবি আপলোড করলে, ফোন থেকে ডিলিট করে দিলেও এখানে সবসময় দেখা যাবে।
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-                {cloudPhotos.map((photo) => (
-                  <button
-                    key={photo.id}
-                    type="button"
-                    onClick={() => setCloudPreviewPhoto(photo)}
-                    style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
-                    className="rounded-xl border overflow-hidden relative aspect-square text-left cursor-pointer group"
-                  >
-                    <img
-                      src={photo.previewUrl}
-                      alt={photo.fileName}
-                      className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
-                      loading="lazy"
-                    />
-                    <div className="absolute inset-x-0 bottom-0 p-1.5 bg-gradient-to-t from-black/80 via-black/40 to-transparent flex items-center justify-between gap-1">
-                      <span className="px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-bold tabular-nums">
-                        {photo.serialLabel}
-                      </span>
-                      <span className="text-[10px] text-white/90 truncate">
-                        {photo.dateTaken.slice(0, 10)}
-                      </span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </main>
-      )}
-
-      {/* TAB 3B: DOWNLOAD (Paste Video Link Downloader — kept accessible via ME -> Downloads & Cloud header) */}
+      {/* TAB 3: DOWNLOAD (Paste Video Link Downloader) */}
       {bottomTab === 'download' && (
         <main className="w-full max-w-[960px] mx-auto px-4 pt-2 flex flex-col gap-3.5 flex-1">
           <div
@@ -3112,6 +2779,40 @@ export default function App() {
                 >
                   {downloadFetching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
                   {downloadFetching ? 'Checking Link...' : 'Get Video'}
+                </button>
+              </div>
+
+              <div
+                style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
+                className="rounded-xl border px-3 py-2 flex items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <HardDrive style={{color: theme.accent}} className="w-4 h-4 shrink-0" />
+                  <span className="text-[12px] font-medium truncate">
+                    Saving to:{' '}
+                    <strong>{storageMode === 'sd_card' ? 'SD Card (Direct)' : 'Phone Storage'}</strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = storageMode === 'sd_card' ? 'phone' : 'sd_card';
+                    setStorageMode(next);
+                    try {
+                      window.localStorage.setItem(STORAGE_MODE_KEY, next);
+                    } catch {
+                      // Ignore storage quota errors
+                    }
+                    showToast(
+                      next === 'sd_card'
+                        ? 'SD Card direct mode selected (pick your SD Card folder in the Android app).'
+                        : 'Download location set to Phone Storage.',
+                    );
+                  }}
+                  style={{color: theme.accent}}
+                  className="text-[12px] font-bold shrink-0 cursor-pointer"
+                >
+                  {storageMode === 'sd_card' ? 'Use Phone' : 'Use SD Card'}
                 </button>
               </div>
             </div>
@@ -3509,129 +3210,6 @@ export default function App() {
             })}
           </div>
 
-          {/* Opt-In Cloud Photo Backup Control Card */}
-          <div
-            style={{backgroundColor: theme.surface, borderColor: theme.border}}
-            className="rounded-2xl border p-4 flex flex-col gap-3"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-3 min-w-0">
-                <div
-                  style={{
-                    backgroundColor: theme.surfaceAlt,
-                    color: cloudBackupDecision === 'enabled' ? theme.accent : theme.muted,
-                  }}
-                  className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-                >
-                  {cloudBackupDecision === 'enabled' ? (
-                    <Cloud className="w-5 h-5" />
-                  ) : (
-                    <CloudOff className="w-5 h-5" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-[14px] font-semibold">ক্লাউড ফটো ব্যাকআপ</h3>
-                  <p style={{color: theme.muted}} className="text-[12px] leading-relaxed mt-0.5">
-                    {cloudBackupDecision === 'enabled'
-                      ? `চালু আছে · সর্বশেষ সিরিয়াল: #${String(cloudLatestSerial).padStart(3, '0')} (${cloudPhotos.length}টি ছবি)`
-                      : 'বন্ধ আছে · আপনি চাইলে ছবিগুলো নিরাপদে ক্লাউডে রাখতে পারবেন।'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  cloudBackupDecision === 'enabled'
-                    ? handleCloudBackupChoice('declined')
-                    : setCloudConsentModalOpen(true)
-                }
-                style={
-                  cloudBackupDecision === 'enabled'
-                    ? {backgroundColor: theme.accent, color: theme.accentText}
-                    : {backgroundColor: theme.surfaceAlt, color: theme.text, borderColor: theme.border}
-                }
-                className="px-3 py-1.5 rounded-xl border border-transparent text-[11px] font-bold shrink-0 cursor-pointer"
-              >
-                {cloudBackupDecision === 'enabled' ? 'চালু আছে' : 'চালু করুন'}
-              </button>
-            </div>
-
-            {cloudServerConfigured === false && (
-              <p className="text-[11px] text-[#F59E0B] bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-xl px-3 py-2 leading-relaxed">
-                সার্ভার সেটআপ বাকি: Settings → Secrets এ নতুন TELEGRAM_BOT_TOKEN এবং প্রাইভেট চ্যানেলের TELEGRAM_STORAGE_CHAT_ID যোগ করলে ব্যাকআপ শুরু হবে।
-              </p>
-            )}
-
-            <input
-              ref={cloudPhotoInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              multiple
-              className="hidden"
-              onChange={(e) => void handleCloudPhotoUpload(e)}
-            />
-
-            {cloudBackupDecision === 'enabled' && (
-              <div className="flex flex-col gap-2.5">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={cloudUploading}
-                    onClick={() => cloudPhotoInputRef.current?.click()}
-                    style={{backgroundColor: theme.accent, color: theme.accentText}}
-                    className="flex-1 min-h-[42px] px-3 rounded-xl text-[12px] font-semibold flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
-                  >
-                    {cloudUploading ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" /> আপলোড হচ্ছে…
-                      </>
-                    ) : (
-                      <>
-                        <Upload className="w-4 h-4" /> ছবি ক্লাউডে ব্যাকআপ করুন
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCloudBackupChoice('declined')}
-                    style={{borderColor: theme.border, color: theme.muted}}
-                    className="min-h-[42px] px-3 rounded-xl border text-[12px] font-semibold cursor-pointer"
-                  >
-                    বন্ধ করুন
-                  </button>
-                </div>
-
-                {cloudBackupMessage && (
-                  <p style={{color: theme.muted}} className="text-[11px] px-1">
-                    {cloudBackupMessage}
-                  </p>
-                )}
-
-                {cloudPhotos.length > 0 && (
-                  <div className="grid grid-cols-3 gap-2 pt-1">
-                    {cloudPhotos.slice(0, 6).map((photo) => (
-                      <div
-                        key={photo.id}
-                        style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
-                        className="rounded-xl border overflow-hidden relative aspect-square"
-                      >
-                        <img
-                          src={photo.previewUrl}
-                          alt={photo.fileName}
-                          className="w-full h-full object-cover"
-                          loading="lazy"
-                        />
-                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-semibold tabular-nums">
-                          {photo.serialLabel}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
           {/* Theme Center (Expandable from Theme Button or always openable) */}
           {meThemesExpanded && (
             <div
@@ -3738,6 +3316,35 @@ export default function App() {
                 <span className="text-[14px] font-medium">Settings (Permissions &amp; Playback)</span>
               </div>
               <ChevronRight className="w-4 h-4 opacity-50" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = storageMode === 'sd_card' ? 'phone' : 'sd_card';
+                setStorageMode(next);
+                try {
+                  window.localStorage.setItem(STORAGE_MODE_KEY, next);
+                } catch {
+                  // Ignore storage quota errors
+                }
+                showToast(
+                  next === 'sd_card'
+                    ? 'Storage set to SD Card Direct (choose your SD Card folder inside Android APK).'
+                    : 'Storage set to Phone Storage.',
+                );
+              }}
+              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <HardDrive style={{color: theme.accent}} className="w-4 h-4 shrink-0" />
+                <span className="text-[14px] font-medium truncate">
+                  Storage &amp; SD Card ({storageMode === 'sd_card' ? 'SD Card Direct' : 'Phone Storage'})
+                </span>
+              </div>
+              <span style={{color: theme.accent}} className="text-[11px] font-bold shrink-0">
+                Switch
+              </span>
             </button>
 
             <button
@@ -3886,7 +3493,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Bottom Navigation Bar (VIDEO | MUSIC | CLOUD | ME) */}
+      {/* Bottom Navigation Bar (VIDEO | MUSIC | DOWNLOAD | ME) */}
       <nav
         style={{backgroundColor: theme.surface, borderColor: theme.border}}
         className="fixed bottom-0 left-0 right-0 z-40 h-[56px] border-t flex items-center justify-around"
@@ -3895,24 +3502,17 @@ export default function App() {
           [
             {id: 'video', label: 'VIDEO', icon: Play},
             {id: 'music', label: 'MUSIC', icon: Music},
-            {id: 'cloud', label: 'CLOUD', icon: Cloud},
+            {id: 'download', label: 'DOWNLOAD', icon: Download},
             {id: 'me', label: 'ME', icon: User},
           ] as const
         ).map((nav) => {
           const Icon = nav.icon;
-          const active =
-            bottomTab === nav.id ||
-            (nav.id === 'me' && (bottomTab === 'vault' || bottomTab === 'download'));
+          const active = bottomTab === nav.id || (nav.id === 'me' && bottomTab === 'vault');
           return (
             <button
               key={nav.id}
               type="button"
-              onClick={() => {
-                setBottomTab(nav.id);
-                if (nav.id === 'cloud' && signedPhone) {
-                  void refreshCloudBackupStatus(signedPhone.fullPhone);
-                }
-              }}
+              onClick={() => setBottomTab(nav.id)}
               style={{color: active ? theme.accent : theme.muted}}
               className="flex-1 h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer"
             >
@@ -5249,104 +4849,6 @@ export default function App() {
             <span className="text-[11px] text-[#9BA0A8]">
               Tip: If Unity Ads appears black inside Android APK, pull down to refresh ads or verify internet connection.
             </span>
-          </div>
-        </div>
-      )}
-
-      {/* Cloud Photo Backup Explicit Opt-In Consent Popup (Bengali) */}
-      {cloudConsentModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div
-            style={{backgroundColor: theme.surface, borderColor: theme.border, color: theme.text}}
-            className="w-full max-w-[380px] rounded-2xl border p-5 flex flex-col gap-4 shadow-2xl"
-          >
-            <div className="flex items-start gap-3">
-              <div
-                style={{backgroundColor: theme.surfaceAlt, color: theme.accent}}
-                className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
-              >
-                <Cloud className="w-6 h-6" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-[17px] font-bold leading-snug">আপনি কি ছবিগুলো ক্লাউডে রাখতে চান?</h2>
-                <p style={{color: theme.muted}} className="text-[12px] mt-1 leading-relaxed">
-                  ক্লাউড ফটো ব্যাকআপ (ঐচ্ছিক)
-                </p>
-              </div>
-            </div>
-
-            <p style={{color: theme.text}} className="text-[13px] leading-relaxed opacity-90">
-              আপনি অনুমতি দিলে আপনার নির্বাচিত ছবিগুলো আমরা নিরাপদে ক্লাউডে সংরক্ষণ করতে পারব এবং আপনার প্রোফাইলে সিরিয়াল অনুযায়ী (#001, #002...) দেখা যাবে।
-            </p>
-            <p style={{color: theme.muted}} className="text-[12px] leading-relaxed">
-              ফায়ারবেসে কোনো ছবি সংরক্ষণ করা হবে না—শুধুমাত্র আপনার ফোন নম্বর থাকবে। আপনি যেকোনো সময় ME ট্যাব থেকে এটি বন্ধ করতে পারবেন।
-            </p>
-
-            <div className="flex flex-col gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => handleCloudBackupChoice('enabled')}
-                style={{backgroundColor: theme.accent, color: theme.accentText}}
-                className="w-full min-h-[46px] rounded-xl text-[14px] font-bold cursor-pointer"
-              >
-                হ্যাঁ, ক্লাউডে রাখুন
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCloudBackupChoice('declined')}
-                style={{backgroundColor: theme.surfaceAlt, color: theme.text, borderColor: theme.border}}
-                className="w-full min-h-[42px] rounded-xl border text-[13px] font-semibold cursor-pointer"
-              >
-                না, এখন নয়
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Full-Screen Cloud Photo Preview & Restore-to-Phone Modal */}
-      {cloudPreviewPhoto && (
-        <div className="fixed inset-0 z-50 bg-black/95 text-white flex flex-col">
-          <div className="h-[56px] px-4 flex items-center justify-between border-b border-white/10">
-            <div className="min-w-0">
-              <p className="text-[14px] font-bold truncate">
-                {cloudPreviewPhoto.serialLabel} · {cloudPreviewPhoto.fileName}
-              </p>
-              <p className="text-[11px] text-white/60 tabular-nums">
-                {cloudPreviewPhoto.dateTaken.slice(0, 10)} · টেলিগ্রাম ক্লাউড থেকে লোডকৃত
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setCloudPreviewPhoto(null)}
-              className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-          <div className="flex-1 flex items-center justify-center p-4 overflow-hidden">
-            <img
-              src={cloudPreviewPhoto.previewUrl}
-              alt={cloudPreviewPhoto.fileName}
-              className="max-w-full max-h-full object-contain rounded-lg"
-            />
-          </div>
-          <div className="p-4 border-t border-white/10 flex items-center justify-center gap-3">
-            <a
-              href={cloudPreviewPhoto.previewUrl}
-              download={cloudPreviewPhoto.fileName}
-              style={{backgroundColor: theme.accent, color: theme.accentText}}
-              className="min-h-[44px] px-5 rounded-xl text-[13px] font-bold flex items-center gap-2"
-            >
-              <Download className="w-4 h-4" /> ফোনে আবার সেভ করুন
-            </a>
-            <button
-              type="button"
-              onClick={() => setCloudPreviewPhoto(null)}
-              className="min-h-[44px] px-4 rounded-xl bg-white/10 text-[13px] font-semibold cursor-pointer"
-            >
-              বন্ধ করুন
-            </button>
           </div>
         </div>
       )}

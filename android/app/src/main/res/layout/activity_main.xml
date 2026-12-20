@@ -668,138 +668,7 @@
                 </LinearLayout>
             </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
-            <!-- TAB 3: CLOUD (Persistent Telegram-Backed Photo Gallery) -->
-            <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-                android:id="@+id/tabContentCloud"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:visibility="gone">
-
-                <ScrollView
-                    android:id="@+id/scrollCloud"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <com.google.android.material.card.MaterialCardView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            app:cardBackgroundColor="@color/bg_surface"
-                            app:cardCornerRadius="18dp"
-                            app:cardElevation="0dp"
-                            app:strokeColor="@color/border_subtle"
-                            app:strokeWidth="1dp">
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical"
-                                android:padding="16dp">
-
-                                <LinearLayout
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:gravity="center_vertical"
-                                    android:orientation="horizontal">
-
-                                    <ImageView
-                                        android:layout_width="24dp"
-                                        android:layout_height="24dp"
-                                        android:src="@drawable/ic_cloud"
-                                        app:tint="@color/accent_green" />
-
-                                    <TextView
-                                        android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginStart="10dp"
-                                        android:layout_weight="1"
-                                        android:text="ক্লাউড ফটো গ্যালারি"
-                                        android:textColor="@color/ink_primary"
-                                        android:textSize="17sp"
-                                        android:textStyle="bold" />
-
-                                    <com.google.android.material.button.MaterialButton
-                                        android:id="@+id/btnCloudTabToggle"
-                                        style="@style/Widget.Material3.Button.TonalButton"
-                                        android:layout_width="wrap_content"
-                                        android:layout_height="36dp"
-                                        android:insetTop="0dp"
-                                        android:insetBottom="0dp"
-                                        android:text="চালু করুন"
-                                        android:textAllCaps="false"
-                                        android:textSize="11sp"
-                                        app:cornerRadius="10dp" />
-                                </LinearLayout>
-
-                                <TextView
-                                    android:id="@+id/tvCloudTabStatus"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="8dp"
-                                    android:text="ফোন থেকে ছবি ডিলিট হয়ে গেলেও টেলিগ্রাম ক্লাউডে থাকা ছবিগুলো এখানে সবসময় দেখা যাবে।"
-                                    android:textColor="@color/ink_secondary"
-                                    android:textSize="12sp" />
-
-                                <LinearLayout
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="12dp"
-                                    android:orientation="horizontal">
-
-                                    <com.google.android.material.button.MaterialButton
-                                        android:id="@+id/btnCloudTabUpload"
-                                        android:layout_width="0dp"
-                                        android:layout_height="44dp"
-                                        android:layout_weight="1"
-                                        android:text="ক্লাউডে ছবি রাখুন"
-                                        android:textAllCaps="false"
-                                        android:textColor="@color/bg_canvas"
-                                        android:textStyle="bold"
-                                        app:backgroundTint="@color/accent_green"
-                                        app:cornerRadius="12dp" />
-
-                                    <com.google.android.material.button.MaterialButton
-                                        android:id="@+id/btnCloudTabRefresh"
-                                        style="@style/Widget.Material3.Button.OutlinedButton"
-                                        android:layout_width="wrap_content"
-                                        android:layout_height="44dp"
-                                        android:layout_marginStart="8dp"
-                                        android:text="রিফ্রেশ"
-                                        android:textAllCaps="false"
-                                        android:textColor="@color/ink_primary"
-                                        app:cornerRadius="12dp"
-                                        app:strokeColor="@color/border_subtle" />
-                                </LinearLayout>
-                            </LinearLayout>
-                        </com.google.android.material.card.MaterialCardView>
-
-                        <TextView
-                            android:id="@+id/tvCloudTabEmpty"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="24dp"
-                            android:gravity="center"
-                            android:paddingHorizontal="16dp"
-                            android:text="এখনো কোনো ছবি ক্লাউডে রাখা হয়নি।"
-                            android:textColor="@color/ink_secondary"
-                            android:textSize="13sp" />
-
-                        <LinearLayout
-                            android:id="@+id/layoutCloudGalleryGrid"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            android:orientation="vertical" />
-                    </LinearLayout>
-                </ScrollView>
-            </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
-
-            <!-- TAB 3B: DOWNLOAD (Paste Video Link Downloader — kept accessible via ME -> Downloads) -->
+            <!-- TAB 3: DOWNLOAD (Paste Video Link Downloader) -->
             <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
                 android:id="@+id/tabContentDownload"
                 android:layout_width="match_parent"
@@ -911,6 +780,47 @@
                                     android:textSize="13sp"
                                     android:textStyle="bold"
                                     app:cornerRadius="10dp" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:id="@+id/layoutDownloadStorageBar"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:background="@color/bg_subtle"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="12dp"
+                                android:paddingVertical="8dp">
+
+                                <ImageView
+                                    android:layout_width="16dp"
+                                    android:layout_height="16dp"
+                                    android:src="@drawable/ic_folder"
+                                    app:tint="@color/accent_green" />
+
+                                <TextView
+                                    android:id="@+id/tvDownloadStorageLocation"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:layout_weight="1"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:text="Saving to: Phone Storage"
+                                    android:textColor="@color/ink_primary"
+                                    android:textSize="12sp" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:text="Change"
+                                    android:textColor="@color/accent_green"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
                             </LinearLayout>
 
                             <ProgressBar
@@ -1768,7 +1678,7 @@
                                 android:background="@color/divider_subtle" />
 
                             <LinearLayout
-                                android:id="@+id/btnMeCloudBackup"
+                                android:id="@+id/btnMeStorageLocation"
                                 android:layout_width="match_parent"
                                 android:layout_height="48dp"
                                 android:background="?attr/selectableItemBackground"
@@ -1781,15 +1691,18 @@
                                 <ImageView
                                     android:layout_width="20dp"
                                     android:layout_height="20dp"
-                                    android:src="@drawable/ic_telegram" />
+                                    android:src="@drawable/ic_folder"
+                                    app:tint="@color/accent_green" />
 
                                 <TextView
-                                    android:id="@+id/tvCloudBackupRow"
+                                    android:id="@+id/tvStorageLocationRow"
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_marginStart="14dp"
                                     android:layout_weight="1"
-                                    android:text="Cloud Photo Backup (বন্ধ)"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:text="Storage: Phone Storage (SD Card Option)"
                                     android:textColor="@color/ink_primary"
                                     android:textSize="14sp" />
                             </LinearLayout>
@@ -2108,8 +2021,8 @@
                     android:id="@+id/ivNavDownload"
                     android:layout_width="20dp"
                     android:layout_height="20dp"
-                    android:contentDescription="Cloud"
-                    android:src="@drawable/ic_cloud"
+                    android:contentDescription="Download"
+                    android:src="@drawable/ic_download_tray"
                     app:tint="@color/ink_secondary" />
 
                 <TextView
@@ -2117,7 +2030,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="CLOUD"
+                    android:text="DOWNLOAD"
                     android:textColor="@color/ink_secondary"
                     android:textSize="10sp"
                     android:textStyle="bold" />

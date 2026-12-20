@@ -5,8 +5,10 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -105,16 +107,42 @@ object VideoDownloadEngine {
             lower.contains("socket")
     }
 
+    private fun getRemovableAppExternalBase(context: Context): File? {
+        return try {
+            val dirs = context.getExternalFilesDirs(null)
+            // dirs[0] is primary emulated phone storage; dirs[1+] are removable SD cards
+            dirs.drop(1).firstOrNull { dir ->
+                dir != null && Environment.getExternalStorageState(dir) == Environment.MEDIA_MOUNTED
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun getJobDirectory(context: Context, jobKey: String): File {
         val safeKey = jobKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32)
             .ifBlank { "job_${System.currentTimeMillis()}" }
-        return File(File(context.filesDir, "resumable_jobs"), safeKey).apply { mkdirs() }
+        val base = if (DownloadPrefs.isSdCardReady(context)) {
+            getRemovableAppExternalBase(context) ?: context.filesDir
+        } else {
+            context.filesDir
+        }
+        return File(File(base, "resumable_jobs"), safeKey).apply { mkdirs() }
     }
 
     fun deleteJobCache(context: Context, jobKey: String) {
+        val safeKey = jobKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32)
         try {
-            val dir = File(File(context.filesDir, "resumable_jobs"), jobKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32))
-            if (dir.exists()) dir.deleteRecursively()
+            val internalDir = File(File(context.filesDir, "resumable_jobs"), safeKey)
+            if (internalDir.exists()) internalDir.deleteRecursively()
+        } catch (_: Exception) {
+        }
+        try {
+            val extBase = getRemovableAppExternalBase(context)
+            if (extBase != null) {
+                val extDir = File(File(extBase, "resumable_jobs"), safeKey)
+                if (extDir.exists()) extDir.deleteRecursively()
+            }
         } catch (_: Exception) {
         }
     }
@@ -378,11 +406,16 @@ object VideoDownloadEngine {
             }
 
             val ext = finalTemp.extension.ifBlank { if (spec.isAudio) spec.ext else "mp4" }
-            val savedResult = saveToPublicMediaStore(context, finalTemp, spec.isAudio, ext)
-                ?: throw IllegalStateException("Could not save file to Gallery.")
+            val savedResult = if (DownloadPrefs.isSdCardReady(context)) {
+                saveToSdCardTree(context, finalTemp, spec.isAudio, ext)
+                    ?: saveToPublicMediaStore(context, finalTemp, spec.isAudio, ext)
+            } else {
+                saveToPublicMediaStore(context, finalTemp, spec.isAudio, ext)
+            } ?: throw IllegalStateException("Could not save file to storage.")
 
             completedSuccessfully = true
-            onProgress(100, "Saved")
+            val savedLabel = if (DownloadPrefs.isSdCardReady(context)) "Saved to SD Card" else "Saved"
+            onProgress(100, savedLabel)
             return savedResult
         } finally {
             // ONLY wipe temporary files when completed or when no partial/network resume state exists
@@ -875,6 +908,96 @@ object VideoDownloadEngine {
             .replace("&#39;", "'")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
+    }
+
+    private fun saveToSdCardTree(
+        context: Context,
+        sourceFile: File,
+        isAudio: Boolean,
+        ext: String
+    ): SavedMediaResult? {
+        val treeUriStr = DownloadPrefs.getSdCardTreeUri(context) ?: return null
+        val treeUri = try { Uri.parse(treeUriStr) } catch (_: Exception) { return null }
+        val cleanName = sourceFile.nameWithoutExtension
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(80)
+            .ifBlank { "local_downloader_${System.currentTimeMillis()}" }
+        val finalDisplayName = "$cleanName.$ext"
+        val mimeType = when (ext.lowercase()) {
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "webm" -> if (isAudio) "audio/webm" else "video/webm"
+            else -> "video/mp4"
+        }
+        return try {
+            val resolver = context.contentResolver
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            )
+            val createdUri = DocumentsContract.createDocument(
+                resolver,
+                parentDocUri,
+                mimeType,
+                finalDisplayName
+            ) ?: return null
+            resolver.openOutputStream(createdUri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out, 128 * 1024)
+                }
+            } ?: run {
+                try { DocumentsContract.deleteDocument(resolver, createdUri) } catch (_: Exception) {}
+                return null
+            }
+            SavedMediaResult(displayName = finalDisplayName, contentUri = createdUri.toString())
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Copies an existing media Uri (from Phone Storage) directly into the user's selected SD Card folder.
+     * Returns the created SD Card Document Uri string on success, or null if copy fails.
+     */
+    fun copyUriToSdCard(
+        context: Context,
+        sourceUri: Uri,
+        displayName: String,
+        mimeType: String
+    ): String? {
+        val treeUriStr = DownloadPrefs.getSdCardTreeUri(context) ?: return null
+        if (!DownloadPrefs.hasPersistedSdPermission(context, treeUriStr)) return null
+        val treeUri = try { Uri.parse(treeUriStr) } catch (_: Exception) { return null }
+        val safeName = displayName
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(90)
+            .ifBlank { "media_${System.currentTimeMillis()}.mp4" }
+        return try {
+            val resolver = context.contentResolver
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            )
+            val createdUri = DocumentsContract.createDocument(
+                resolver,
+                parentDocUri,
+                mimeType.ifBlank { "application/octet-stream" },
+                safeName
+            ) ?: return null
+            var bytesWritten = 0L
+            resolver.openInputStream(sourceUri)?.use { input ->
+                resolver.openOutputStream(createdUri)?.use { out ->
+                    bytesWritten = input.copyTo(out, 128 * 1024)
+                }
+            }
+            if (bytesWritten <= 0L) {
+                try { DocumentsContract.deleteDocument(resolver, createdUri) } catch (_: Exception) {}
+                return null
+            }
+            createdUri.toString()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun saveToPublicMediaStore(
