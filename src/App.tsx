@@ -191,10 +191,6 @@ const STORAGE_MODE_KEY = 'local_downloader_storage_mode_v1';
 const RECENT_IDS_KEY = 'local_downloader_recent_ids_v1';
 const FAVORITES_KEY = 'local_downloader_favorites_v1';
 const RESUME_POS_KEY = 'local_downloader_resume_v1';
-const UNITY_DOWNLOAD_COUNT_KEY = 'local_downloader_unity_download_count_v1';
-const UNITY_GAME_ID = '800541854';
-const UNITY_TEST_MODE = true;
-const UNITY_PRE_AD_SECONDS = 3;
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const EQ_PRESETS = ['Normal', 'Bass Boost', 'Pop', 'Rock', 'Vocal'] as const;
 
@@ -590,23 +586,6 @@ export default function App() {
   const [adminFilter, setAdminFilter] = useState('');
   const [secretTapCount, setSecretTapCount] = useState(0);
 
-  // Unity Ads Mirror State (matches Android UnityAdsManager: 1st download free, every 2nd shows 3s countdown + X + Interstitial)
-  const [unityDownloadCount, setUnityDownloadCount] = useState<number>(() => {
-    try {
-      const n = Number.parseInt(window.localStorage.getItem(UNITY_DOWNLOAD_COUNT_KEY) || '0', 10);
-      return Number.isFinite(n) && n >= 0 ? n : 0;
-    } catch {
-      return 0;
-    }
-  });
-  const unityDownloadCountRef = useRef<number>(unityDownloadCount);
-  const [adGatePhase, setAdGatePhase] = useState<'idle' | 'countdown' | 'interstitial' | 'rewarded'>('idle');
-  const [adCountdownSec, setAdCountdownSec] = useState<number>(UNITY_PRE_AD_SECONDS);
-  const [interstitialSkipSec, setInterstitialSkipSec] = useState<number>(3);
-  const [pendingAdDownload, setPendingAdDownload] = useState<{
-    opt: {url: string; format: string; label: string; audioUrl?: string};
-    kind: 'video' | 'audio';
-  } | null>(null);
   const [latestApkRelease, setLatestApkRelease] = useState<{
     versionLabel: string;
     apkUrl: string;
@@ -1312,81 +1291,12 @@ export default function App() {
     [downloadProcessResult, showToast],
   );
 
-  // Unity Ads Pre-Download Countdown Timer (1-5s with X cancel button, then BP_Interstitial_Android)
-  useEffect(() => {
-    if (adGatePhase !== 'countdown') return;
-    if (adCountdownSec <= 0) {
-      setInterstitialSkipSec(3);
-      setAdGatePhase('interstitial');
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setAdCountdownSec((s) => Math.max(0, s - 1));
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [adGatePhase, adCountdownSec]);
-
-  // Unity Ads Interstitial / Rewarded Test Ad Skip Timer
-  useEffect(() => {
-    if (adGatePhase !== 'interstitial' && adGatePhase !== 'rewarded') return;
-    if (interstitialSkipSec <= 0) return;
-    const timer = window.setTimeout(() => {
-      setInterstitialSkipSec((s) => Math.max(0, s - 1));
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [adGatePhase, interstitialSkipSec]);
-
-  function handleCancelAdGate() {
-    const hadDownload = Boolean(pendingAdDownload);
-    setAdGatePhase('idle');
-    setPendingAdDownload(null);
-    showToast(hadDownload ? 'Download cancelled.' : 'Ad closed.');
-  }
-
-  function handleCompleteAdGate() {
-    const queued = pendingAdDownload;
-    setAdGatePhase('idle');
-    setPendingAdDownload(null);
-    if (queued) {
-      executeActualDownload(queued.opt, queued.kind);
-    } else {
-      showToast('Sponsor preview completed.');
-    }
-  }
-
   function handleTriggerDownloadOption(
     opt: {url: string; format: string; label: string; audioUrl?: string},
     kind: 'video' | 'audio' = 'video',
   ) {
-    if (!downloadProcessResult || adGatePhase !== 'idle') return;
-    const nextCount = unityDownloadCountRef.current + 1;
-    unityDownloadCountRef.current = nextCount;
-    setUnityDownloadCount(nextCount);
-    try {
-      window.localStorage.setItem(UNITY_DOWNLOAD_COUNT_KEY, String(nextCount));
-    } catch {
-      // Ignore
-    }
-
-    // Rule: 1st download has no ad; every 2nd download (2, 4, 6...) triggers 1-5s X countdown + Interstitial flow
-    if (nextCount >= 2 && nextCount % 2 === 0) {
-      setPendingAdDownload({opt, kind});
-      setAdCountdownSec(UNITY_PRE_AD_SECONDS);
-      setAdGatePhase('countdown');
-      return;
-    }
-
+    if (!downloadProcessResult) return;
     executeActualDownload(opt, kind);
-  }
-
-  function handleTriggerRewardedDownload(
-    opt: {url: string; format: string; label: string; audioUrl?: string},
-    kind: 'video' | 'audio' = 'video',
-  ) {
-    if (!downloadProcessResult || adGatePhase !== 'idle') return;
-    setPendingAdDownload({opt, kind});
-    setInterstitialSkipSec(4);
-    setAdGatePhase('rewarded');
   }
 
   async function handleVaultFileAdd(e: ChangeEvent<HTMLInputElement>) {
@@ -2868,66 +2778,18 @@ export default function App() {
                 ))}
 
                 {downloadProcessResult.options[0] && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleTriggerDownloadOption(downloadProcessResult.options[0], 'audio')}
-                      style={{borderColor: theme.accent, color: theme.accent}}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl border flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer"
-                    >
-                      <Music className="w-4 h-4" /> Extract MP3 Audio
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleTriggerRewardedDownload(downloadProcessResult.options[0], 'video')}
-                      style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl border flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer"
-                    >
-                      <Play style={{color: theme.accent}} className="w-4 h-4" /> Priority Download (Rewarded Ad)
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTriggerDownloadOption(downloadProcessResult.options[0], 'audio')}
+                    style={{borderColor: theme.accent, color: theme.accent}}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer"
+                  >
+                    <Music className="w-4 h-4" /> Extract MP3 Audio
+                  </button>
                 )}
               </div>
             </div>
           )}
-
-          {/* Unity Banner Ad Container (mirrors Android BP_Banner_Android 320x50 below download card) */}
-          <div className="mt-1 flex flex-col items-center">
-            <button
-              type="button"
-              onClick={() => {
-                if (adGatePhase !== 'idle') return;
-                if (downloadProcessResult?.options[0]) {
-                  handleTriggerRewardedDownload(downloadProcessResult.options[0], 'video');
-                } else {
-                  setPendingAdDownload(null);
-                  setInterstitialSkipSec(3);
-                  setAdGatePhase('interstitial');
-                }
-              }}
-              style={{backgroundColor: theme.surface, borderColor: theme.border}}
-              className="w-full max-w-[320px] min-h-[54px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2.5 text-left cursor-pointer hover:opacity-95"
-            >
-              <div className="min-w-0 flex-1">
-                <p className="text-[12px] font-semibold truncate">
-                  Sponsor Banner · local downloader
-                </p>
-                <p style={{color: theme.muted}} className="text-[10px] truncate tabular-nums">
-                  BP_Banner_Android · {UNITY_TEST_MODE ? 'Test Mode' : 'Live'} · Downloads: {unityDownloadCount}
-                </p>
-              </div>
-              <span
-                style={{backgroundColor: theme.accent, color: theme.accentText}}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0"
-              >
-                Open
-              </span>
-            </button>
-            <p style={{color: theme.muted}} className="mt-2 text-[11px] text-center tabular-nums">
-              1st download free · Ad countdown + ✕ check on every 2nd download (next:{' '}
-              {(unityDownloadCount + 1) >= 2 && (unityDownloadCount + 1) % 2 === 0 ? 'Ad flow' : 'Direct download'})
-            </p>
-          </div>
         </main>
       )}
 
@@ -4726,129 +4588,6 @@ export default function App() {
             >
               <Unlock className="w-4 h-4" /> Open
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* Unity Ads Pre-Download 1-5s Countdown Dialog (matches Android dialog_ad_countdown.xml) */}
-      {adGatePhase === 'countdown' && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div
-            style={{backgroundColor: theme.surface, borderColor: theme.border}}
-            className="w-full max-w-[360px] rounded-[20px] border p-[18px] flex flex-col items-center text-center"
-          >
-            <div className="w-full flex items-center justify-between">
-              <h3 className="text-[16px] font-bold">Preparing Download</h3>
-              <button
-                type="button"
-                onClick={handleCancelAdGate}
-                aria-label="Close"
-                className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="mt-4 w-[82px] h-[82px] rounded-full border-4 border-white/10 relative flex items-center justify-center">
-              <Loader2
-                style={{color: theme.accent}}
-                className="w-[82px] h-[82px] animate-spin absolute inset-0"
-              />
-              <span className="text-[22px] font-bold tabular-nums">{adCountdownSec}</span>
-            </div>
-
-            <p style={{color: theme.muted}} className="mt-3 text-[13px] tabular-nums">
-              Starting in {adCountdownSec}s… Tap ✕ to go back
-            </p>
-            <p style={{color: theme.muted}} className="mt-1.5 text-[11px] opacity-80">
-              A short sponsor message may appear before download begins.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Unity Interstitial / Rewarded Ad Stage (matches BP_Interstitial_Android / BP_Rewarded_Android with visual creative card instead of empty black backdrop) */}
-      {(adGatePhase === 'interstitial' || adGatePhase === 'rewarded') && (
-        <div className="fixed inset-0 z-50 bg-[#0B0E14]/90 backdrop-blur-md text-white flex flex-col justify-between p-5">
-          <div className="max-w-[520px] w-full mx-auto flex items-center justify-between">
-            <span className="text-[12px] text-[#B8C0CC] font-medium">
-              Unity Ads · {adGatePhase === 'rewarded' ? 'BP_Rewarded_Android' : 'BP_Interstitial_Android'} ·{' '}
-              {UNITY_TEST_MODE ? 'Test Mode' : 'Live'}
-            </span>
-            {interstitialSkipSec > 0 ? (
-              <span className="min-h-[40px] px-3 rounded-lg bg-white/15 text-[12px] font-semibold flex items-center tabular-nums">
-                Skip in {interstitialSkipSec}s
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={handleCompleteAdGate}
-                style={{backgroundColor: theme.accent, color: theme.accentText}}
-                className="min-h-[40px] px-3.5 rounded-lg text-[12px] font-bold flex items-center gap-1 cursor-pointer"
-              >
-                <X className="w-4 h-4" /> {pendingAdDownload ? 'Close & Download' : 'Close Ad'}
-              </button>
-            )}
-          </div>
-
-          <div
-            style={{backgroundColor: theme.surface, borderColor: theme.border}}
-            className="max-w-[440px] w-full mx-auto rounded-2xl border overflow-hidden flex flex-col"
-          >
-            {/* Visual Test Creative Banner Stage so preview never looks like a dead black screen */}
-            <div className="relative p-6 bg-gradient-to-br from-[#1A2738] via-[#131C2A] to-[#0E1622] border-b border-white/10 flex flex-col items-center text-center gap-2.5">
-              <div className="flex items-center gap-2 text-[11px] font-bold tracking-wide uppercase text-[#93C5FD]">
-                <span>Unity Ads Test Creative</span>
-                <span>·</span>
-                <span>ID {UNITY_GAME_ID}</span>
-              </div>
-              <img
-                src={APP_LOGO_SRC}
-                alt="Unity Ads Test Preview"
-                className="w-16 h-16 rounded-2xl object-cover border border-white/20"
-              />
-              <h3 className="text-[18px] font-bold text-white">
-                {adGatePhase === 'rewarded' ? 'Priority Download Reward' : 'Unity Test Interstitial Ad'}
-              </h3>
-              <p className="text-[12px] text-[#CBD5E1] leading-relaxed max-w-[340px]">
-                {UNITY_TEST_MODE
-                  ? 'Test Mode active: web preview simulates the Unity Ads screen. Real video/interactive ads render inside the compiled Android APK.'
-                  : 'Sponsor message displayed before starting your queued download.'}
-              </p>
-            </div>
-
-            <div className="p-5 flex flex-col gap-2.5">
-              <button
-                type="button"
-                disabled={interstitialSkipSec > 0}
-                onClick={handleCompleteAdGate}
-                style={
-                  interstitialSkipSec > 0
-                    ? undefined
-                    : {backgroundColor: theme.accent, color: theme.accentText}
-                }
-                className="w-full min-h-[46px] rounded-xl bg-white/10 text-[13px] font-bold disabled:opacity-60 cursor-pointer"
-              >
-                {interstitialSkipSec > 0
-                  ? `Please wait ${interstitialSkipSec}s…`
-                  : pendingAdDownload
-                    ? 'Continue to Download'
-                    : 'Continue'}
-              </button>
-              <button
-                type="button"
-                onClick={handleCancelAdGate}
-                className="w-full min-h-[38px] rounded-xl text-[12px] text-[#9BA0A8] hover:text-white cursor-pointer"
-              >
-                {pendingAdDownload ? 'Cancel Download' : 'Close Preview'}
-              </button>
-            </div>
-          </div>
-
-          <div className="max-w-[520px] w-full mx-auto text-center">
-            <span className="text-[11px] text-[#9BA0A8]">
-              Tip: If Unity Ads appears black inside Android APK, pull down to refresh ads or verify internet connection.
-            </span>
           </div>
         </div>
       )}

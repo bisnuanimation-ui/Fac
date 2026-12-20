@@ -85,23 +85,10 @@ class ShareOverlayActivity : AppCompatActivity() {
     }
 
     private fun handleResolvedUrl(url: String) {
-        // If user enabled "Auto-download with saved quality", skip the format sheet
-        // but still pass through the shared Unity Ads 2-download counter gate.
         if (DownloadPrefs.isAutoDownloadEnabled(this)) {
             val savedOption = DownloadPrefs.formatOptionFor(this, DownloadPrefs.getDefaultQuality(this))
-            runningAdGate = true
-            UnityAdsManager.runDownloadWithAdGate(
-                activity = this,
-                onProceedDownload = {
-                    runningAdGate = false
-                    startDownloadService(url, savedOption)
-                    closeBackToSource()
-                },
-                onCancelled = {
-                    runningAdGate = false
-                    closeBackToSource()
-                }
-            )
+            startDownloadService(url, savedOption)
+            closeBackToSource()
             return
         }
         showOverlaySheet(url)
@@ -194,20 +181,9 @@ class ShareOverlayActivity : AppCompatActivity() {
                             ?: DownloadPrefs.getDefaultQuality(this@ShareOverlayActivity)
                     }
                     DownloadPrefs.setDefaultQuality(this@ShareOverlayActivity, savedHeight)
-                    runningAdGate = true
                     dialog.dismiss()
-                    UnityAdsManager.runDownloadWithAdGate(
-                        activity = this@ShareOverlayActivity,
-                        onProceedDownload = {
-                            runningAdGate = false
-                            startDownloadService(metadata.resolvedUrl, selectedOption)
-                            closeBackToSource()
-                        },
-                        onCancelled = {
-                            runningAdGate = false
-                            closeBackToSource()
-                        }
-                    )
+                    startDownloadService(metadata.resolvedUrl, selectedOption)
+                    closeBackToSource()
                 }
 
                 val savedDefault = DownloadPrefs.getDefaultQuality(this@ShareOverlayActivity)

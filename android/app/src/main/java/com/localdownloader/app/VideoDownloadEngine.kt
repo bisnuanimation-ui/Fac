@@ -122,12 +122,9 @@ object VideoDownloadEngine {
     fun getJobDirectory(context: Context, jobKey: String): File {
         val safeKey = jobKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32)
             .ifBlank { "job_${System.currentTimeMillis()}" }
-        val base = if (DownloadPrefs.isSdCardReady(context)) {
-            getRemovableAppExternalBase(context) ?: context.filesDir
-        } else {
-            context.filesDir
-        }
-        return File(File(base, "resumable_jobs"), safeKey).apply { mkdirs() }
+        // Always stage temp downloads inside internal app storage so yt-dlp/ffmpeg never fail
+        // on removable SD card restrictions; completed files move straight to the SD Card folder.
+        return File(File(context.filesDir, "resumable_jobs"), safeKey).apply { mkdirs() }
     }
 
     fun deleteJobCache(context: Context, jobKey: String) {
@@ -208,12 +205,13 @@ object VideoDownloadEngine {
 
             // 1. Primary: embedded yt-dlp engine on device IP with --continue + turbo aria2c multi-connection
             if (LocalDownloaderApp.ensureEngineReady(context)) {
+                // Primary attempt (skip aria2c for Facebook/YouTube/TikTok/Instagram to avoid 403/broken streams)
                 val first = tryYtDlp(
                     tempDir,
                     resolvedSpec,
                     resolvedSpec.formatSelector,
                     onProgress,
-                    useAria2c = LocalDownloaderApp.isAria2cReady(),
+                    useAria2c = LocalDownloaderApp.isAria2cReady() && !isFb,
                     cookiesFile = ytCookiesFile
                 )
                 downloadedFile = first.file
@@ -225,27 +223,29 @@ object VideoDownloadEngine {
                     throw IOException("Internet disconnected. Partial download saved to resume.")
                 }
 
-                // Single smart fallback preferring progressive MP4 with native yt-dlp (--continue kept active!)
+                // Fallback preferring HD MP4 / best merged stream with native yt-dlp (--continue kept active!)
                 if (downloadedFile == null && !resolvedSpec.isAudio && !isYt) {
-                    onProgress(12, "Trying turbo MP4 stream...")
+                    onProgress(12, if (isFb) "Trying Facebook HD stream..." else "Trying turbo MP4 stream...")
                     val second = tryYtDlp(
                         tempDir,
                         resolvedSpec,
-                        "best[ext=mp4]/bestvideo+bestaudio/best",
+                        if (isFb) "hd/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/sd/best" else "best[ext=mp4]/bestvideo+bestaudio/best",
                         onProgress,
-                        useAria2c = false
+                        useAria2c = false,
+                        forceIpMode = "auto"
                     )
                     downloadedFile = second.file
                     if (!second.errorSummary.isNullOrBlank()) lastError = second.errorSummary
                     if (second.isNetworkError) sawNetworkDrop = true
-                } else if (downloadedFile == null && resolvedSpec.isAudio && LocalDownloaderApp.isAria2cReady() && !isYt) {
+                } else if (downloadedFile == null && resolvedSpec.isAudio && !isYt) {
                     onProgress(12, "Retrying audio download...")
                     val second = tryYtDlp(
                         tempDir,
                         resolvedSpec,
-                        resolvedSpec.formatSelector,
+                        "bestaudio/best",
                         onProgress,
-                        useAria2c = false
+                        useAria2c = false,
+                        forceIpMode = "auto"
                     )
                     downloadedFile = second.file
                     if (!second.errorSummary.isNullOrBlank()) lastError = second.errorSummary
@@ -406,15 +406,21 @@ object VideoDownloadEngine {
             }
 
             val ext = finalTemp.extension.ifBlank { if (spec.isAudio) spec.ext else "mp4" }
+            var savedToSd = false
             val savedResult = if (DownloadPrefs.isSdCardReady(context)) {
-                saveToSdCardTree(context, finalTemp, spec.isAudio, ext)
-                    ?: saveToPublicMediaStore(context, finalTemp, spec.isAudio, ext)
+                val sdSaved = saveToSdCardTree(context, finalTemp, spec.isAudio, ext)
+                if (sdSaved != null) {
+                    savedToSd = true
+                    sdSaved
+                } else {
+                    saveToPublicMediaStore(context, finalTemp, spec.isAudio, ext)
+                }
             } else {
                 saveToPublicMediaStore(context, finalTemp, spec.isAudio, ext)
             } ?: throw IllegalStateException("Could not save file to storage.")
 
             completedSuccessfully = true
-            val savedLabel = if (DownloadPrefs.isSdCardReady(context)) "Saved to SD Card" else "Saved"
+            val savedLabel = if (savedToSd) "Saved to SD Card" else "Saved to Phone Storage"
             onProgress(100, savedLabel)
             return savedResult
         } finally {
@@ -450,6 +456,7 @@ object VideoDownloadEngine {
                 null
             }
 
+            val isFacebook = lowerUrl.contains("facebook.com") || lowerUrl.contains("fb.watch")
             val request = YoutubeDLRequest(spec.url).apply {
                 addOption("--no-playlist")
                 addOption("--no-mtime")
@@ -458,23 +465,24 @@ object VideoDownloadEngine {
                 addOption("--geo-bypass")
                 // Resume any previously half-downloaded fragments or .part files automatically
                 addOption("--continue")
-                addOption("--concurrent-fragments", if (isYouTube) "12" else "16")
+                addOption("--concurrent-fragments", if (isYouTube || isFacebook) "4" else "8")
                 addOption("--http-chunk-size", "10M")
                 addOption("--buffer-size", "128K")
                 when (forceIpMode) {
                     "ipv4" -> addOption("--force-ipv4")
                     "ipv6" -> addOption("--force-ipv6")
-                    else -> if (!isYouTube) addOption("--force-ipv4")
+                    "auto" -> Unit
+                    else -> if (!isYouTube && !isFacebook) addOption("--force-ipv4")
                 }
-                addOption("--socket-timeout", "15")
+                addOption("--socket-timeout", "20")
                 addOption("--retries", "5")
                 addOption("--fragment-retries", "5")
 
-                if (useAria2c && !isYouTube && !isTikTok && !isInstagram) {
+                if (useAria2c && !isYouTube && !isFacebook && !isTikTok && !isInstagram) {
                     addOption("--downloader", "libaria2c.so")
                     addOption(
                         "--downloader-args",
-                        "aria2c:-c -x 16 -s 16 -j 16 -k 1M --min-split-size=1M --file-allocation=none --max-connection-per-server=16 --auto-file-renaming=false --allow-overwrite=true --connect-timeout=15 --timeout=30 --max-tries=5 --retry-wait=2"
+                        "aria2c:-c -x 8 -s 8 -j 8 -k 1M --min-split-size=1M --file-allocation=none --max-connection-per-server=8 --auto-file-renaming=false --allow-overwrite=true --connect-timeout=15 --timeout=30 --max-tries=5 --retry-wait=2"
                     )
                 }
 
@@ -918,11 +926,13 @@ object VideoDownloadEngine {
     ): SavedMediaResult? {
         val treeUriStr = DownloadPrefs.getSdCardTreeUri(context) ?: return null
         val treeUri = try { Uri.parse(treeUriStr) } catch (_: Exception) { return null }
-        val cleanName = sourceFile.nameWithoutExtension
+        val cleanBase = sourceFile.nameWithoutExtension
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .replace(Regex("\\.$ext$", RegexOption.IGNORE_CASE), "")
+            .trim()
             .take(80)
             .ifBlank { "local_downloader_${System.currentTimeMillis()}" }
-        val finalDisplayName = "$cleanName.$ext"
+        val finalDisplayName = "$cleanBase.$ext"
         val mimeType = when (ext.lowercase()) {
             "mp3" -> "audio/mpeg"
             "m4a" -> "audio/mp4"

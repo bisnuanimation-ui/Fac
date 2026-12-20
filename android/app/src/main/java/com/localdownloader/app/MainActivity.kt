@@ -405,8 +405,7 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         setupEdgeToEdgeInsets()
         setupBackNavigation()
         applyTheme(currentTheme)
-        UnityAdsManager.init(applicationContext)
-        UnityAdsManager.attachBanner(this, binding.bannerAdContainer)
+        binding.bannerAdContainer.visibility = View.GONE
 
         val signedUser = PhoneSignupStore.getSignedUser(this)
         if (signedUser == null) {
@@ -682,41 +681,40 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         val isSdReady = DownloadPrefs.isSdCardReady(this)
         val sdLabel = DownloadPrefs.getSdCardLabel(this)
         val currentText = if (isSdReady) {
-            "SD Card ($sdLabel) — সরাসরি এসডি কার্ডে ডাউনলোড হচ্ছে।"
-        } else if (isSdSelected) {
-            "SD Card সিলেক্ট করা আছে, কিন্তু এখনো ফোল্ডার অনুমতি নেওয়া হয়নি।"
+            "SD Card ($sdLabel) — সব HD ভিডিও ও অডিও সরাসরি SD Card-এ সেভ হচ্ছে।"
         } else {
-            "Phone Storage — সরাসরি ফোন স্টোরেজে ডাউনলোড হচ্ছে।"
+            "Phone Storage — সব HD ভিডিও ও অডিও ফোন স্টোরেজে সেভ হচ্ছে।"
         }
         val options = arrayOf(
-            if (!isSdSelected) "✓ Phone Storage (ফোন স্টোরেজ)" else "Phone Storage (ফোন স্টোরেজ)",
-            if (isSdReady) "✓ SD Card: $sdLabel (সরাসরি ডাউনলোড)" else "Select SD Card Folder (এসডি কার্ড সেট করুন)",
-            "Change SD Card Folder (ফোল্ডার পরিবর্তন)",
-            "Transfer Downloaded Files to SD Card (ফোন থেকে এসডি কার্ডে নিন)"
+            if (!isSdSelected || !isSdReady) "✓ Phone Storage (ফোন স্টোরেজ)" else "Phone Storage (ফোন স্টোরেজ)",
+            if (isSdReady) "✓ SD Card: $sdLabel (সরাসরি SD Card)" else "SD Card (ফাইল ম্যানেজার খুলে ফোল্ডার সেভ করুন)",
+            "Change SD Card Folder (অন্য ফোল্ডার সেভ করুন)",
+            "Transfer Downloaded Files to SD Card (আগের ফাইল SD Card-এ নিন)"
         )
         AlertDialog.Builder(this)
-            .setTitle("Download Storage & SD Card")
-            .setMessage("বর্তমান লোকেশন:\n$currentText")
+            .setTitle("Download Storage (Phone / SD Card)")
+            .setMessage("বর্তমান সেভ লোকেশন:\n$currentText")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
                         DownloadPrefs.setStorageMode(this, DownloadPrefs.STORAGE_PHONE)
                         updateStorageLocationUi()
-                        Toast.makeText(this, "Download লোকেশন Phone Storage করা হয়েছে।", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "এখন থেকে সব ফাইল Phone Storage-এ সেভ হবে।", Toast.LENGTH_SHORT).show()
                     }
                     1 -> {
-                        if (isSdReady) {
+                        // Always open file manager straight to SD Card if not yet saved; otherwise keep active
+                        if (!isSdReady) {
+                            launchSdCardFolderPicker()
+                        } else {
                             DownloadPrefs.setStorageMode(this, DownloadPrefs.STORAGE_SD_CARD)
                             updateStorageLocationUi()
                             Toast.makeText(this, "সরাসরি SD Card চালু আছে: $sdLabel", Toast.LENGTH_SHORT).show()
-                        } else {
-                            launchSdCardFolderPicker()
                         }
                     }
                     2 -> launchSdCardFolderPicker()
                     3 -> {
                         if (!DownloadPrefs.hasPersistedSdPermission(this, DownloadPrefs.getSdCardTreeUri(this))) {
-                            Toast.makeText(this, "আগে একটি SD Card ফোল্ডার নির্বাচন করুন।", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, "আগে SD Card-এর একটি ফোল্ডার সিলেক্ট করে সেভ করুন।", Toast.LENGTH_LONG).show()
                             launchSdCardFolderPicker()
                         } else {
                             transferAllDownloadsToSdCard()
@@ -730,9 +728,30 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
     private fun launchSdCardFolderPicker() {
         try {
-            pickSdCardFolderLauncher.launch(null)
+            var initialUri: Uri? = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val sm = getSystemService(Context.STORAGE_SERVICE) as? android.os.storage.StorageManager
+                val sdVolume = sm?.storageVolumes?.firstOrNull { it.isRemovable && !it.isPrimary }
+                val uuid = sdVolume?.uuid
+                if (!uuid.isNullOrBlank()) {
+                    initialUri = android.provider.DocumentsContract.buildRootUri(
+                        "com.android.externalstorage.documents",
+                        uuid
+                    )
+                }
+            }
+            Toast.makeText(
+                this,
+                "SD Card থেকে একটি ফোল্ডার বেছে 'Use this folder' চাপুন।",
+                Toast.LENGTH_LONG
+            ).show()
+            pickSdCardFolderLauncher.launch(initialUri)
         } catch (_: Exception) {
-            Toast.makeText(this, "এই ফোনে ফোল্ডার পিকার খোলা যায়নি।", Toast.LENGTH_SHORT).show()
+            try {
+                pickSdCardFolderLauncher.launch(null)
+            } catch (_: Exception) {
+                Toast.makeText(this, "এই ফোনে ফাইল ম্যানেজার পিকার খোলা যায়নি।", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -1201,7 +1220,6 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         }
         loadRemoteConfig()
         checkAppUpdates(throttled = false)
-        UnityAdsManager.refreshAds(this, binding.bannerAdContainer)
         refreshLayout.postDelayed({
             if (!isFinishing && !isDestroyed) {
                 refreshLayout.isRefreshing = false
@@ -2037,26 +2055,21 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                             bottomMargin = (8 * density).toInt()
                         }
                         setOnClickListener {
-                            UnityAdsManager.runDownloadWithAdGate(
-                                activity = this@MainActivity,
-                                onProceedDownload = {
-                                    val svc = Intent(this@MainActivity, DownloadService::class.java).apply {
-                                        action = DownloadService.ACTION_START_DOWNLOAD
-                                        putExtra(DownloadService.EXTRA_URL, meta.resolvedUrl)
-                                        putExtra(DownloadService.EXTRA_FORMAT, opt.formatSelector)
-                                        putExtra(DownloadService.EXTRA_IS_AUDIO, opt.isAudio)
-                                        putExtra(DownloadService.EXTRA_EXT, opt.ext)
-                                        putExtra(DownloadService.EXTRA_AUDIO_QUALITY, opt.audioQuality)
-                                        putExtra(DownloadService.EXTRA_LABEL, opt.label)
-                                    }
-                                    ContextCompat.startForegroundService(this@MainActivity, svc)
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        "Downloading (${opt.label})...",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            )
+                            val svc = Intent(this@MainActivity, DownloadService::class.java).apply {
+                                action = DownloadService.ACTION_START_DOWNLOAD
+                                putExtra(DownloadService.EXTRA_URL, meta.resolvedUrl)
+                                putExtra(DownloadService.EXTRA_FORMAT, opt.formatSelector)
+                                putExtra(DownloadService.EXTRA_IS_AUDIO, opt.isAudio)
+                                putExtra(DownloadService.EXTRA_EXT, opt.ext)
+                                putExtra(DownloadService.EXTRA_AUDIO_QUALITY, opt.audioQuality)
+                                putExtra(DownloadService.EXTRA_LABEL, opt.label)
+                            }
+                            ContextCompat.startForegroundService(this@MainActivity, svc)
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Downloading (${opt.label})...",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
                     binding.layoutDownloadFormats.addView(btn)
@@ -2091,7 +2104,8 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 loadDeviceMusic()
             }
         } else if (tab == MainTab.DOWNLOAD) {
-            UnityAdsManager.ensureBannerLoaded(this, binding.bannerAdContainer)
+            binding.bannerAdContainer.visibility = View.GONE
+            updateStorageLocationUi()
         }
         updateNavTintColors()
     }
@@ -4221,7 +4235,6 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         progressHandler.removeCallbacks(progressTicker)
         stopVinylSpin()
         MediaPlaybackService.stateListener = null
-        UnityAdsManager.destroyBanner()
         releaseMediaPlayer()
         super.onDestroy()
     }
@@ -4843,26 +4856,21 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         option: FormatOption,
         openedFromShare: Boolean
     ) {
-        UnityAdsManager.runDownloadWithAdGate(
-            activity = this,
-            onProceedDownload = {
-                val serviceIntent = Intent(this, DownloadService::class.java).apply {
-                    action = DownloadService.ACTION_START_DOWNLOAD
-                    putExtra(DownloadService.EXTRA_URL, url)
-                    putExtra(DownloadService.EXTRA_FORMAT, option.formatSelector)
-                    putExtra(DownloadService.EXTRA_IS_AUDIO, option.isAudio)
-                    putExtra(DownloadService.EXTRA_EXT, option.ext)
-                    putExtra(DownloadService.EXTRA_AUDIO_QUALITY, option.audioQuality)
-                    putExtra(DownloadService.EXTRA_LABEL, option.label)
-                }
-                ContextCompat.startForegroundService(this, serviceIntent)
-                Toast.makeText(this, "Download started in background.", Toast.LENGTH_SHORT).show()
+        val serviceIntent = Intent(this, DownloadService::class.java).apply {
+            action = DownloadService.ACTION_START_DOWNLOAD
+            putExtra(DownloadService.EXTRA_URL, url)
+            putExtra(DownloadService.EXTRA_FORMAT, option.formatSelector)
+            putExtra(DownloadService.EXTRA_IS_AUDIO, option.isAudio)
+            putExtra(DownloadService.EXTRA_EXT, option.ext)
+            putExtra(DownloadService.EXTRA_AUDIO_QUALITY, option.audioQuality)
+            putExtra(DownloadService.EXTRA_LABEL, option.label)
+        }
+        ContextCompat.startForegroundService(this, serviceIntent)
+        Toast.makeText(this, "Download started in background.", Toast.LENGTH_SHORT).show()
 
-                if (openedFromShare) {
-                    moveTaskToBack(true)
-                }
-            }
-        )
+        if (openedFromShare) {
+            moveTaskToBack(true)
+        }
     }
 
     private fun formatDuration(ms: Long): String {

@@ -77,8 +77,7 @@ class DownloadService : Service() {
         }
 
         fun showQuickDownloadNotification(context: Context, url: String) {
-            // Open transparent ShareOverlayActivity directly so every download passes through
-            // the shared UnityAdsManager 2-download ad gate counter.
+            // Open transparent ShareOverlayActivity directly so downloads start immediately.
             val openIntent = Intent(context, ShareOverlayActivity::class.java).apply {
                 action = Intent.ACTION_SEND
                 type = "text/plain"

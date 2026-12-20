@@ -127,7 +127,15 @@ object VideoFormatFetcher {
         }
 
         return try {
-            val info = YoutubeDL.getInstance().getInfo(resolvedUrl)
+            val infoReq = com.yausername.youtubedl_android.YoutubeDLRequest(resolvedUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--no-check-certificates")
+                addOption("--geo-bypass")
+                addOption("--user-agent", DESKTOP_UA)
+                addOption("--socket-timeout", "15")
+            }
+            val info = YoutubeDL.getInstance().getInfo(infoReq)
             val title = info.title?.takeIf { it.isNotBlank() } ?: resolvedUrl
             val formats = info.formats.orEmpty()
 
@@ -155,7 +163,7 @@ object VideoFormatFetcher {
                     FormatOption(
                         id = "v_$height",
                         label = "$section · $labelText",
-                        formatSelector = "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=$height]+bestaudio/best[height<=$height]/best",
+                        formatSelector = "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=$height]+bestaudio/best[height<=$height][ext=mp4]/best[height<=$height]/hd/best",
                         isAudio = false,
                         ext = "mp4",
                         sizeBytes = approxSize
@@ -220,49 +228,49 @@ object VideoFormatFetcher {
                 FormatOption(
                     id = "f_2160",
                     label = "High Res · 4K (2160p)",
-                    formatSelector = "bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/best[height<=2160]/best",
+                    formatSelector = "bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=2160]+bestaudio/best[height<=2160][ext=mp4]/best[height<=2160]/hd/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
                 FormatOption(
                     id = "f_1440",
                     label = "High Res · 2K (1440p)",
-                    formatSelector = "bestvideo[height<=1440][ext=mp4]+bestaudio[ext=m4a]/best[height<=1440]/best",
+                    formatSelector = "bestvideo[height<=1440][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1440]+bestaudio/best[height<=1440][ext=mp4]/best[height<=1440]/hd/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
                 FormatOption(
                     id = "f_1080",
                     label = "High Res · Full HD (1080p)",
-                    formatSelector = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080]/best",
+                    formatSelector = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080][ext=mp4]/best[height<=1080]/hd/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
                 FormatOption(
                     id = "f_720",
                     label = "Low Res · 720p HD",
-                    formatSelector = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best",
+                    formatSelector = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720][ext=mp4]/best[height<=720]/sd/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
                 FormatOption(
                     id = "f_480",
                     label = "Low Res · 480p SD",
-                    formatSelector = "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best",
+                    formatSelector = "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/sd/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
                 FormatOption(
                     id = "f_360",
                     label = "Low Res · 360p Fast",
-                    formatSelector = "bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best[height<=360]/best",
+                    formatSelector = "bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=360]+bestaudio/best[height<=360]/sd/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
                 FormatOption(
                     id = "f_240",
                     label = "Low Res · 240p Small",
-                    formatSelector = "bestvideo[height<=240][ext=mp4]+bestaudio[ext=m4a]/best[height<=240]/best",
+                    formatSelector = "bestvideo[height<=240][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=240]+bestaudio/best[height<=240]/sd/best",
                     isAudio = false,
                     ext = "mp4"
                 ),
