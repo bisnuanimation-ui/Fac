@@ -208,13 +208,25 @@ object VideoDownloadEngine {
 
             // 1. Primary: embedded yt-dlp engine on device IP with --continue + turbo aria2c multi-connection
             if (LocalDownloaderApp.ensureEngineReady(context)) {
-                // For YouTube, start directly with an InnerTube API client to avoid webpage HTTP 429 & [generic] fallback
+                val primarySelector = if (isYt) {
+                    if (resolvedSpec.isAudio) {
+                        "ba/b"
+                    } else {
+                        // Ensure flexible bv*+ba/b fallback is always present so YouTube never fails on missing ext/height
+                        val s = resolvedSpec.formatSelector.trim()
+                        if (s.contains("bv*+ba/b")) s else "$s/bv*+ba/b"
+                    }
+                } else {
+                    resolvedSpec.formatSelector
+                }
+                // For YouTube, let up-to-date yt-dlp choose its best default client when cookieless,
+                // or use web_safari/ios/tv clients in fallback rotation (avoid forcing deprecated android_vr first).
                 val first = tryYtDlp(
                     tempDir,
                     resolvedSpec,
-                    resolvedSpec.formatSelector,
+                    primarySelector,
                     onProgress,
-                    extraYouTubeClients = if (isYt) (if (ytCookiesFile != null) "mweb,tv_embedded" else "android_vr") else null,
+                    extraYouTubeClients = if (isYt && ytCookiesFile != null) "mweb,web_safari" else null,
                     useAria2c = LocalDownloaderApp.isAria2cReady() && !isFb && !isYt,
                     cookiesFile = ytCookiesFile
                 )
@@ -256,26 +268,24 @@ object VideoDownloadEngine {
                     if (second.isNetworkError) sawNetworkDrop = true
                 }
 
-                // YouTube focused InnerTube API fallbacks (gentle spacing to avoid triggering HTTP 429 rate-limits)
+                // YouTube focused multi-client fallbacks (modern clients + IPv6 bypass + flexible bv*+ba/b selector)
                 if (downloadedFile == null && isYt && isNetworkConnected(context)) {
-                    val ytFallbackSelector = if (resolvedSpec.isAudio) {
-                        "bestaudio/best"
-                    } else {
-                        "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
-                    }
+                    val ytFallbackSelector = if (resolvedSpec.isAudio) "ba/b" else "bv*+ba/b"
                     val clientOrder = if (ytCookiesFile != null) {
                         listOf(
-                            Triple("tv_simply", null, ytCookiesFile),
-                            Triple("android_vr", "ipv6", null),
+                            Triple("web_safari", null, ytCookiesFile),
                             Triple("tv", null, ytCookiesFile),
-                            Triple("android_vr", null, null)
+                            Triple("ios", "ipv6", null),
+                            Triple("android_vr", "ipv6", null),
+                            Triple(null, "ipv6", null)
                         )
                     } else {
                         listOf(
-                            Triple("android_vr", "ipv6", null),
+                            Triple("ios,web_safari", null, null),
                             Triple("tv_simply", null, null),
+                            Triple("web_safari", "ipv6", null),
+                            Triple("android_vr", "ipv6", null),
                             Triple("tv", null, null),
-                            Triple("android_sdkless", null, null),
                             Triple("mweb", null, null)
                         )
                     }
@@ -283,8 +293,9 @@ object VideoDownloadEngine {
                     for ((client, ipMode, cookieForAttempt) in clientOrder) {
                         if (downloadedFile != null || !isNetworkConnected(context)) break
                         if (consecutive429s >= 3) break
-                        try { Thread.sleep(900L) } catch (_: InterruptedException) { break }
-                        onProgress(16, "Fetching stream ($client)...")
+                        try { Thread.sleep(700L) } catch (_: InterruptedException) { break }
+                        val clientLabel = client ?: "default"
+                        onProgress(16, "Fetching stream ($clientLabel)...")
                         val attempt = tryYtDlp(
                             tempDir,
                             resolvedSpec,
@@ -305,7 +316,7 @@ object VideoDownloadEngine {
                     }
                 }
 
-                // If extractor failed due to outdated yt-dlp (site changes, 403, 429, or [generic]), update once and retry
+                // If extractor failed due to outdated yt-dlp (site changes, 403, 429, [generic], or format unavailable), update once and retry
                 val shouldUpdateRetry = isNetworkConnected(context) && lastError?.let {
                     it.contains("cannot parse data", ignoreCase = true) ||
                         it.contains("403", ignoreCase = true) ||
@@ -328,18 +339,37 @@ object VideoDownloadEngine {
                         } catch (_: Exception) {
                         }
                     }
-                    try { Thread.sleep(1000L) } catch (_: InterruptedException) { }
+                    try { Thread.sleep(800L) } catch (_: InterruptedException) { }
+                    // Retry with freshly updated yt-dlp default client rotation (no hardcoded client override)
                     val updatedRetry = tryYtDlp(
                         tempDir,
                         resolvedSpec,
-                        if (resolvedSpec.isAudio) "bestaudio/best" else "best[ext=mp4]/bestvideo+bestaudio/best",
+                        if (resolvedSpec.isAudio) "ba/b" else "bv*+ba/b",
                         onProgress,
-                        extraYouTubeClients = if (isYt) (if (ytCookiesFile != null) "mweb,tv_embedded" else "android_vr") else null,
+                        extraYouTubeClients = null,
                         cookiesFile = ytCookiesFile
                     )
                     downloadedFile = updatedRetry.file
                     if (!updatedRetry.errorSummary.isNullOrBlank()) lastError = updatedRetry.errorSummary
                     if (updatedRetry.isNetworkError) sawNetworkDrop = true
+                }
+
+                // Final YouTube safety net: omit -f completely so yt-dlp picks any playable format automatically
+                if (downloadedFile == null && isYt && isNetworkConnected(context) &&
+                    lastError?.contains("format", ignoreCase = true) == true
+                ) {
+                    onProgress(19, "Trying best available format...")
+                    val autoFormatAttempt = tryYtDlp(
+                        tempDir,
+                        resolvedSpec,
+                        selector = null,
+                        onProgress = onProgress,
+                        extraYouTubeClients = if (ytCookiesFile != null) "web_safari,ios" else "ios,web_safari",
+                        cookiesFile = ytCookiesFile
+                    )
+                    downloadedFile = autoFormatAttempt.file
+                    if (!autoFormatAttempt.errorSummary.isNullOrBlank()) lastError = autoFormatAttempt.errorSummary
+                    if (autoFormatAttempt.isNetworkError) sawNetworkDrop = true
                 }
 
                 // Facebook mobile & embed plugin fallbacks
@@ -430,7 +460,7 @@ object VideoDownloadEngine {
     private fun tryYtDlp(
         tempDir: File,
         spec: DownloadRequestSpec,
-        selector: String,
+        selector: String?,
         onProgress: (Int, String) -> Unit,
         userAgent: String? = null,
         extraYouTubeClients: String? = null,
@@ -497,7 +527,9 @@ object VideoDownloadEngine {
                     referer?.let { addOption("--add-header", "Referer:$it") }
                 }
 
-                addOption("-f", selector)
+                if (!selector.isNullOrBlank()) {
+                    addOption("-f", selector)
+                }
                 addOption("-o", "${tempDir.absolutePath}/%(title).70s.%(ext)s")
                 if (spec.isAudio) {
                     addOption("-x")
@@ -876,6 +908,8 @@ object VideoDownloadEngine {
             lower.contains("private") -> "This video is private or restricted."
             lower.contains("login") || lower.contains("sign in") ->
                 "This link requires login to access."
+            lower.contains("requested format is not available") ->
+                "YouTube restricted formats on this IP. Try Sign in to YouTube (ME tab) or turn on WARP (1.1.1.1)."
             lower.contains("no video formats found") ->
                 "No downloadable video formats found."
             lower.contains("http error 403") -> "Access blocked by site (HTTP 403)."

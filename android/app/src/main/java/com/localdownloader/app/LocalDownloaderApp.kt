@@ -85,7 +85,22 @@ class LocalDownloaderApp : Application() {
         registerForegroundReconnectResume()
         // Warm up engine off the main thread so app startup is instant and never ANRs
         Thread {
-            ensureEngineReady(applicationContext)
+            if (ensureEngineReady(applicationContext)) {
+                try {
+                    val prefs = getSharedPreferences("engine_prefs", Context.MODE_PRIVATE)
+                    val lastUpdate = prefs.getLong("last_ytdlp_update_ms", 0L)
+                    val now = System.currentTimeMillis()
+                    if (now - lastUpdate > 24L * 60L * 60L * 1000L) {
+                        prefs.edit().putLong("last_ytdlp_update_ms", now).apply()
+                        try {
+                            YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.NIGHTLY)
+                        } catch (_: Throwable) {
+                            YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
         }.start()
     }
 

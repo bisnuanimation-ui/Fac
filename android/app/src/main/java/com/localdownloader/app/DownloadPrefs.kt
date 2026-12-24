@@ -165,7 +165,7 @@ object DownloadPrefs {
             FormatOption(
                 id = "audio_mp3_192",
                 label = "Audio · MP3",
-                formatSelector = "bestaudio/best",
+                formatSelector = "ba/b",
                 isAudio = true,
                 ext = "mp3",
                 audioQuality = "192K"
@@ -175,7 +175,7 @@ object DownloadPrefs {
             FormatOption(
                 id = "video_${h}p",
                 label = labelFor(h),
-                formatSelector = "best[height<=$h][ext=mp4]/bestvideo[height<=$h][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=$h]+bestaudio/best[height<=$h]/best",
+                formatSelector = "bv*[height<=$h][ext=mp4]+ba[ext=m4a]/bv*[height<=$h]+ba/b[height<=$h]/bv*+ba/b",
                 isAudio = false,
                 ext = "mp4"
             )

@@ -137,7 +137,7 @@ class DownloadService : Service() {
         val ext = intent.getStringExtra(EXTRA_EXT) ?: "mp4"
         val audioQuality = intent.getStringExtra(EXTRA_AUDIO_QUALITY)
         val formatSelector = intent.getStringExtra(EXTRA_FORMAT)
-            ?: "best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best"
+            ?: "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/bv*+ba/b"
         val formatLabel = intent.getStringExtra(EXTRA_LABEL)
             ?: if (isAudio) "Audio (${ext.uppercase()})" else "Video (${ext.uppercase()})"
 
@@ -351,6 +351,8 @@ class DownloadService : Service() {
 
                 val isYtBotBlock = errText.contains("verification", ignoreCase = true) ||
                     errText.contains("not a bot", ignoreCase = true) ||
+                    errText.contains("restricted formats", ignoreCase = true) ||
+                    errText.contains("format is not available", ignoreCase = true) ||
                     errText.contains("429", ignoreCase = true) ||
                     errText.contains("rate-limited", ignoreCase = true) ||
                     errText.contains("too many requests", ignoreCase = true) ||

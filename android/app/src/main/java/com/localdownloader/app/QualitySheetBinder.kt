@@ -129,7 +129,7 @@ object QualitySheetBinder {
                     ?: FormatOption(
                         id = "audio_mp3_192",
                         label = "Audio · MP3",
-                        formatSelector = "bestaudio/best",
+                        formatSelector = "ba/b",
                         isAudio = true,
                         ext = "mp3",
                         audioQuality = "192K"
@@ -147,7 +147,7 @@ object QualitySheetBinder {
                 FormatOption(
                     id = "video_${selectedHeight}p",
                     label = heightLabel,
-                    formatSelector = "best[height<=${selectedHeight}][ext=mp4]/bestvideo[height<=${selectedHeight}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${selectedHeight}]+bestaudio/best[height<=${selectedHeight}]/best",
+                    formatSelector = "bv*[height<=${selectedHeight}][ext=mp4]+ba[ext=m4a]/bv*[height<=${selectedHeight}]+ba/b[height<=${selectedHeight}]/bv*+ba/b",
                     isAudio = false,
                     ext = "mp4"
                 )
