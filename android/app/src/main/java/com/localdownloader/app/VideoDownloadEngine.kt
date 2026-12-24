@@ -73,13 +73,18 @@ object VideoDownloadEngine {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val net = cm.activeNetwork ?: return false
-                val caps = cm.getNetworkCapabilities(net) ?: return false
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+                val active = cm.activeNetwork
+                val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+                if (activeCaps != null && activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    return true
+                }
+                @Suppress("DEPRECATION")
+                val anyNet = cm.allNetworks.any { net ->
+                    val caps = cm.getNetworkCapabilities(net)
+                    caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                }
+                if (anyNet) return true
+                false
             } else {
                 @Suppress("DEPRECATION")
                 cm.activeNetworkInfo?.isConnected == true
@@ -89,22 +94,57 @@ object VideoDownloadEngine {
         }
     }
 
+    private fun hasUsableIpv6(): Boolean {
+        return try {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return false
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is java.net.Inet6Address &&
+                        !addr.isLoopbackAddress &&
+                        !addr.isLinkLocalAddress &&
+                        !addr.isSiteLocalAddress &&
+                        !addr.isMulticastAddress
+                    ) {
+                        val host = addr.hostAddress.orEmpty().lowercase()
+                        // Skip ULA (fc00::/7) private addresses
+                        if (!host.startsWith("fc") && !host.startsWith("fd")) {
+                            return true
+                        }
+                    }
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isIpv6OnlyUnreachableError(raw: String?): Boolean {
+        val lower = raw.orEmpty().lowercase()
+        return lower.contains("network is unreachable") ||
+            lower.contains("cannot assign requested address") ||
+            lower.contains("address family not supported")
+    }
+
     fun isOfflineOrNetworkMessage(context: Context, errorMsg: String?): Boolean {
         if (!isNetworkConnected(context)) return true
         val lower = errorMsg.orEmpty().lowercase()
+        if (lower.contains("offline")) return true
+        if (lower.contains("429") || lower.contains("not a bot") ||
+            lower.contains("format") || lower.contains("403") ||
+            lower.contains("404") || lower.contains("private") ||
+            lower.contains("login") || lower.contains("sign in")
+        ) {
+            return false
+        }
         return lower.contains("unable to resolve host") ||
             lower.contains("unknownhostexception") ||
             lower.contains("temporary failure in name resolution") ||
-            lower.contains("failed to connect") ||
-            lower.contains("connection reset") ||
-            lower.contains("connection aborted") ||
-            lower.contains("broken pipe") ||
-            lower.contains("network is unreachable") ||
-            lower.contains("no address associated") ||
-            lower.contains("timed out") ||
-            lower.contains("timeout") ||
-            lower.contains("eofexception") ||
-            lower.contains("socket")
+            lower.contains("no address associated")
     }
 
     private fun getRemovableAppExternalBase(context: Context): File? {
@@ -268,26 +308,32 @@ object VideoDownloadEngine {
                     if (second.isNetworkError) sawNetworkDrop = true
                 }
 
-                // YouTube focused multi-client fallbacks (modern clients + IPv6 bypass + flexible bv*+ba/b selector)
+                // YouTube focused multi-client fallbacks (modern clients + IPv6 only if available + flexible bv*+ba/b selector)
                 if (downloadedFile == null && isYt && isNetworkConnected(context)) {
                     val ytFallbackSelector = if (resolvedSpec.isAudio) "ba/b" else "bv*+ba/b"
+                    val canUseIpv6 = hasUsableIpv6()
                     val clientOrder = if (ytCookiesFile != null) {
-                        listOf(
-                            Triple("web_safari", null, ytCookiesFile),
-                            Triple("tv", null, ytCookiesFile),
-                            Triple("ios", "ipv6", null),
-                            Triple("android_vr", "ipv6", null),
-                            Triple(null, "ipv6", null)
-                        )
+                        buildList {
+                            add(Triple("web_safari", null, ytCookiesFile))
+                            add(Triple("tv", null, ytCookiesFile))
+                            if (canUseIpv6) {
+                                add(Triple("ios", "ipv6", null))
+                                add(Triple("android_vr", "ipv6", null))
+                                add(Triple(null, "ipv6", null))
+                            }
+                            add(Triple("ios", null, null))
+                        }
                     } else {
-                        listOf(
-                            Triple("ios,web_safari", null, null),
-                            Triple("tv_simply", null, null),
-                            Triple("web_safari", "ipv6", null),
-                            Triple("android_vr", "ipv6", null),
-                            Triple("tv", null, null),
-                            Triple("mweb", null, null)
-                        )
+                        buildList {
+                            add(Triple("ios,web_safari", null, null))
+                            add(Triple("tv_simply", null, null))
+                            if (canUseIpv6) {
+                                add(Triple("web_safari", "ipv6", null))
+                                add(Triple("android_vr", "ipv6", null))
+                            }
+                            add(Triple("tv", null, null))
+                            add(Triple("mweb", null, null))
+                        }
                     }
                     var consecutive429s = if (isRateLimitError(lastError)) 1 else 0
                     for ((client, ipMode, cookieForAttempt) in clientOrder) {
@@ -306,11 +352,14 @@ object VideoDownloadEngine {
                             cookiesFile = cookieForAttempt
                         )
                         downloadedFile = attempt.file
-                        if (!attempt.errorSummary.isNullOrBlank()) lastError = attempt.errorSummary
-                        if (attempt.isNetworkError) sawNetworkDrop = true
+                        val isIpv6Unreachable = ipMode == "ipv6" && isIpv6OnlyUnreachableError(attempt.errorSummary)
+                        if (!attempt.errorSummary.isNullOrBlank() && !isIpv6Unreachable) {
+                            lastError = attempt.errorSummary
+                        }
+                        if (attempt.isNetworkError && !isIpv6Unreachable) sawNetworkDrop = true
                         if (downloadedFile == null && isRateLimitError(attempt.errorSummary)) {
                             consecutive429s++
-                        } else if (downloadedFile == null) {
+                        } else if (downloadedFile == null && !isIpv6Unreachable) {
                             consecutive429s = 0
                         }
                     }
@@ -424,11 +473,12 @@ object VideoDownloadEngine {
 
             val finalTemp = downloadedFile
             if (finalTemp == null) {
+                val isOnlineNow = isNetworkConnected(context)
                 val hasPartialData = tempDir.listFiles()?.any { it.isFile && it.length() > 8192L } == true
-                if (sawNetworkDrop || !isNetworkConnected(context) || hasPartialData) {
+                if (!isOnlineNow || hasPartialData) {
                     keepPartialForResume = true
                 }
-                throw IllegalStateException(formatFriendlyError(lastError))
+                throw IllegalStateException(formatFriendlyError(lastError, isOnlineNow))
             }
 
             val ext = finalTemp.extension.ifBlank { if (spec.isAudio) spec.ext else "mp4" }
@@ -500,8 +550,7 @@ object VideoDownloadEngine {
                 when (forceIpMode) {
                     "ipv4" -> addOption("--force-ipv4")
                     "ipv6" -> addOption("--force-ipv6")
-                    "auto" -> Unit
-                    else -> if (!isYouTube && !isFacebook) addOption("--force-ipv4")
+                    else -> Unit
                 }
                 addOption("--socket-timeout", "20")
                 addOption("--retries", "5")
@@ -895,11 +944,11 @@ object VideoDownloadEngine {
         return lower.contains("429") || lower.contains("too many requests")
     }
 
-    private fun formatFriendlyError(raw: String?): String {
+    private fun formatFriendlyError(raw: String?, isOnline: Boolean = true): String {
         val msg = raw.orEmpty().trim()
         val lower = msg.lowercase()
         return when {
-            lower.contains("offline") || lower.contains("unable to resolve host") || lower.contains("network is unreachable") ->
+            !isOnline || lower.contains("offline") ->
                 "Offline — progress saved! Reconnect internet to resume."
             lower.contains("429") || lower.contains("too many requests") ->
                 "YouTube rate-limited this IP (HTTP 429). Wait 1–2 min, switch Wi-Fi/Data, or sign in to YouTube in ME tab."
@@ -914,6 +963,8 @@ object VideoDownloadEngine {
                 "No downloadable video formats found."
             lower.contains("http error 403") -> "Access blocked by site (HTTP 403)."
             lower.contains("http error 404") -> "Video not found or removed (404)."
+            lower.contains("network is unreachable") || lower.contains("unable to resolve host") ->
+                "Could not reach the video server. Check Wi-Fi/Mobile Data or try again."
             msg.isNotBlank() -> msg.take(140)
             else -> "No downloadable video found at this link."
         }
