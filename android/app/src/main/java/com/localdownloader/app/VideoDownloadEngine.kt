@@ -172,19 +172,22 @@ object VideoDownloadEngine {
             }
 
             onProgress(4, "Preparing fast download...")
-            val needsRedirectResolve = spec.url.contains("/share/", ignoreCase = true) ||
-                spec.url.contains("fb.watch", ignoreCase = true) ||
-                spec.url.contains("youtu.be", ignoreCase = true) ||
-                spec.url.contains("vm.tiktok.com", ignoreCase = true) ||
-                spec.url.contains("vt.tiktok.com", ignoreCase = true) ||
-                spec.url.contains("pin.it", ignoreCase = true) ||
-                spec.url.contains("t.co/", ignoreCase = true) ||
-                spec.url.contains("redd.it", ignoreCase = true) ||
-                spec.url.contains("dai.ly", ignoreCase = true)
+            val canonicalInput = VideoFormatFetcher.canonicalizeYouTubeUrl(spec.url)
+            val isInputYt = VideoFormatFetcher.isYouTubeUrl(canonicalInput)
+            val needsRedirectResolve = !isInputYt && (
+                canonicalInput.contains("/share/", ignoreCase = true) ||
+                    canonicalInput.contains("fb.watch", ignoreCase = true) ||
+                    canonicalInput.contains("vm.tiktok.com", ignoreCase = true) ||
+                    canonicalInput.contains("vt.tiktok.com", ignoreCase = true) ||
+                    canonicalInput.contains("pin.it", ignoreCase = true) ||
+                    canonicalInput.contains("t.co/", ignoreCase = true) ||
+                    canonicalInput.contains("redd.it", ignoreCase = true) ||
+                    canonicalInput.contains("dai.ly", ignoreCase = true)
+                )
             val resolvedUrl = if (needsRedirectResolve) {
-                VideoFormatFetcher.resolveRedirectUrl(spec.url)
+                VideoFormatFetcher.resolveRedirectUrl(canonicalInput)
             } else {
-                spec.url
+                canonicalInput
             }
 
             if (resolvedUrl.contains("pinterest.com/signup", ignoreCase = true) ||
@@ -200,18 +203,19 @@ object VideoDownloadEngine {
 
             val lowerUrl = resolvedUrl.lowercase()
             val isFb = lowerUrl.contains("facebook.com") || lowerUrl.contains("fb.watch")
-            val isYt = lowerUrl.contains("youtube.com") || lowerUrl.contains("youtu.be")
+            val isYt = VideoFormatFetcher.isYouTubeUrl(resolvedUrl)
             val ytCookiesFile = if (isYt) YouTubeCookieStore.getCookiesFileIfValid(context) else null
 
             // 1. Primary: embedded yt-dlp engine on device IP with --continue + turbo aria2c multi-connection
             if (LocalDownloaderApp.ensureEngineReady(context)) {
-                // Primary attempt (skip aria2c for Facebook/YouTube/TikTok/Instagram to avoid 403/broken streams)
+                // For YouTube, start directly with an InnerTube API client to avoid webpage HTTP 429 & [generic] fallback
                 val first = tryYtDlp(
                     tempDir,
                     resolvedSpec,
                     resolvedSpec.formatSelector,
                     onProgress,
-                    useAria2c = LocalDownloaderApp.isAria2cReady() && !isFb,
+                    extraYouTubeClients = if (isYt) (if (ytCookiesFile != null) "mweb,tv_embedded" else "android_vr") else null,
+                    useAria2c = LocalDownloaderApp.isAria2cReady() && !isFb && !isYt,
                     cookiesFile = ytCookiesFile
                 )
                 downloadedFile = first.file
@@ -252,7 +256,7 @@ object VideoDownloadEngine {
                     if (second.isNetworkError) sawNetworkDrop = true
                 }
 
-                // YouTube multi-client fallbacks (local cookies if signed in + IPv4/IPv6 dual-stack)
+                // YouTube focused InnerTube API fallbacks (gentle spacing to avoid triggering HTTP 429 rate-limits)
                 if (downloadedFile == null && isYt && isNetworkConnected(context)) {
                     val ytFallbackSelector = if (resolvedSpec.isAudio) {
                         "bestaudio/best"
@@ -261,30 +265,25 @@ object VideoDownloadEngine {
                     }
                     val clientOrder = if (ytCookiesFile != null) {
                         listOf(
-                            Triple("mweb,web_safari", null, ytCookiesFile),
-                            Triple("tv,web_embedded", null, ytCookiesFile),
                             Triple("tv_simply", null, ytCookiesFile),
                             Triple("android_vr", null, null),
                             Triple("tv", null, null),
-                            Triple("android_sdkless", null, null),
                             Triple("android_vr", "ipv6", null)
                         )
                     } else {
                         listOf(
-                            Triple("android_vr", null, null),
                             Triple("tv_simply", null, null),
                             Triple("tv", null, null),
                             Triple("android_sdkless", null, null),
-                            Triple("tv_embedded,mweb", null, null),
-                            Triple("ios", null, null),
                             Triple("android_vr", "ipv6", null),
-                            Triple("android_vr", "ipv4", null),
-                            Triple("web_safari", null, null),
-                            Triple("android", null, null)
+                            Triple("mweb", null, null)
                         )
                     }
+                    var consecutive429s = if (isRateLimitError(lastError)) 1 else 0
                     for ((client, ipMode, cookieForAttempt) in clientOrder) {
                         if (downloadedFile != null || !isNetworkConnected(context)) break
+                        if (consecutive429s >= 3) break
+                        try { Thread.sleep(900L) } catch (_: InterruptedException) { break }
                         onProgress(16, "Fetching stream ($client)...")
                         val attempt = tryYtDlp(
                             tempDir,
@@ -298,26 +297,21 @@ object VideoDownloadEngine {
                         downloadedFile = attempt.file
                         if (!attempt.errorSummary.isNullOrBlank()) lastError = attempt.errorSummary
                         if (attempt.isNetworkError) sawNetworkDrop = true
-                    }
-                    if (downloadedFile == null && !resolvedSpec.isAudio && isNetworkConnected(context)) {
-                        val prog = tryYtDlp(
-                            tempDir,
-                            resolvedSpec,
-                            "best[ext=mp4]/best",
-                            onProgress,
-                            extraYouTubeClients = if (ytCookiesFile != null) "mweb" else "android_vr",
-                            cookiesFile = ytCookiesFile
-                        )
-                        downloadedFile = prog.file
-                        if (!prog.errorSummary.isNullOrBlank()) lastError = prog.errorSummary
-                        if (prog.isNetworkError) sawNetworkDrop = true
+                        if (downloadedFile == null && isRateLimitError(attempt.errorSummary)) {
+                            consecutive429s++
+                        } else if (downloadedFile == null) {
+                            consecutive429s = 0
+                        }
                     }
                 }
 
-                // If extractor still failed due to site layout changes, auto-update yt-dlp NIGHTLY once and retry
+                // If extractor failed due to outdated yt-dlp (site changes, 403, 429, or [generic]), update once and retry
                 val shouldUpdateRetry = isNetworkConnected(context) && lastError?.let {
                     it.contains("cannot parse data", ignoreCase = true) ||
                         it.contains("403", ignoreCase = true) ||
+                        it.contains("429", ignoreCase = true) ||
+                        it.contains("too many requests", ignoreCase = true) ||
+                        it.contains("[generic]", ignoreCase = true) ||
                         it.contains("unable to extract", ignoreCase = true) ||
                         it.contains("sign in", ignoreCase = true) ||
                         it.contains("format", ignoreCase = true)
@@ -334,12 +328,13 @@ object VideoDownloadEngine {
                         } catch (_: Exception) {
                         }
                     }
+                    try { Thread.sleep(1000L) } catch (_: InterruptedException) { }
                     val updatedRetry = tryYtDlp(
                         tempDir,
                         resolvedSpec,
                         if (resolvedSpec.isAudio) "bestaudio/best" else "best[ext=mp4]/bestvideo+bestaudio/best",
                         onProgress,
-                        extraYouTubeClients = if (isYt) (if (ytCookiesFile != null) "mweb" else "android_vr") else null,
+                        extraYouTubeClients = if (isYt) (if (ytCookiesFile != null) "mweb,tv_embedded" else "android_vr") else null,
                         cookiesFile = ytCookiesFile
                     )
                     downloadedFile = updatedRetry.file
@@ -386,7 +381,8 @@ object VideoDownloadEngine {
             }
 
             // 2. Fallback: high-speed multi-connection / resumable HTTP direct extractor on device IP
-            if (downloadedFile == null && isNetworkConnected(context)) {
+            // Skip HTML scraping for YouTube — YouTube never exposes direct MP4 in HTML and extra requests worsen HTTP 429
+            if (downloadedFile == null && !isYt && isNetworkConnected(context)) {
                 onProgress(18, "Scanning direct stream...")
                 val direct = tryDirectHttpFallback(tempDir, resolvedUrl, onProgress)
                 downloadedFile = direct.file
@@ -465,7 +461,7 @@ object VideoDownloadEngine {
                 addOption("--geo-bypass")
                 // Resume any previously half-downloaded fragments or .part files automatically
                 addOption("--continue")
-                addOption("--concurrent-fragments", if (isYouTube || isFacebook) "4" else "8")
+                addOption("--concurrent-fragments", if (isYouTube) "2" else if (isFacebook) "4" else "8")
                 addOption("--http-chunk-size", "10M")
                 addOption("--buffer-size", "128K")
                 when (forceIpMode) {
@@ -859,12 +855,19 @@ object VideoDownloadEngine {
         }
     }
 
+    private fun isRateLimitError(raw: String?): Boolean {
+        val lower = raw.orEmpty().lowercase()
+        return lower.contains("429") || lower.contains("too many requests")
+    }
+
     private fun formatFriendlyError(raw: String?): String {
         val msg = raw.orEmpty().trim()
         val lower = msg.lowercase()
         return when {
             lower.contains("offline") || lower.contains("unable to resolve host") || lower.contains("network is unreachable") ->
                 "Offline — progress saved! Reconnect internet to resume."
+            lower.contains("429") || lower.contains("too many requests") ->
+                "YouTube rate-limited this IP (HTTP 429). Wait 1–2 min, switch Wi-Fi/Data, or sign in to YouTube in ME tab."
             lower.contains("not a bot") ->
                 "YouTube needs verification on this IP. Tap Sign in YouTube or turn on WARP (1.1.1.1)."
             lower.contains("private") -> "This video is private or restricted."

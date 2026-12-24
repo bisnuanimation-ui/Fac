@@ -40,9 +40,50 @@ object VideoFormatFetcher {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    fun extractYouTubeVideoId(rawUrl: String): String? {
+        val cleaned = rawUrl.trim()
+        val uri = try { java.net.URI(cleaned) } catch (_: Exception) { null }
+        val host = uri?.host?.lowercase()?.removePrefix("www.")?.removePrefix("m.")?.removePrefix("music.") ?: ""
+        val path = uri?.path.orEmpty()
+        val query = uri?.rawQuery.orEmpty()
+
+        val idRegex = Regex("^[a-zA-Z0-9_-]{11}$")
+        if (host == "youtu.be") {
+            val seg = path.trim('/').substringBefore('/').substringBefore('?')
+            if (idRegex.matches(seg)) return seg
+        }
+        if (host == "youtube.com" || host == "youtube-nocookie.com" || host.endsWith(".youtube.com")) {
+            val vParam = query.split('&')
+                .firstOrNull { it.startsWith("v=") }
+                ?.substringAfter("v=")
+                ?.substringBefore('#')
+                ?.let { try { java.net.URLDecoder.decode(it, "UTF-8") } catch (_: Exception) { it } }
+            if (vParam != null && idRegex.matches(vParam)) return vParam
+
+            Regex("""^/(?:shorts|embed|live|v)/([a-zA-Z0-9_-]{11})""")
+                .find(path)?.groupValues?.get(1)?.let { return it }
+        }
+        // Fallback regex if the pasted/redirected URL had malformed query chars
+        Regex("""(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:shorts/|embed/|live/|v/|watch\?[^"'\s]*[?&]?v=))([a-zA-Z0-9_-]{11})""", RegexOption.IGNORE_CASE)
+            .find(cleaned)?.groupValues?.get(1)?.let { return it }
+        return null
+    }
+
+    fun isYouTubeUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("youtube.com") || lower.contains("youtu.be") || lower.contains("youtube-nocookie.com")
+    }
+
+    fun canonicalizeYouTubeUrl(rawUrl: String): String {
+        if (!isYouTubeUrl(rawUrl)) return rawUrl
+        val videoId = extractYouTubeVideoId(rawUrl) ?: return rawUrl
+        return "https://www.youtube.com/watch?v=$videoId"
+    }
+
     fun extractFirstUrl(raw: String): String {
         val regex = Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
-        return regex.find(raw.trim())?.value?.trimEnd(')', ',', '.', ';') ?: raw.trim()
+        val first = regex.find(raw.trim())?.value?.trimEnd(')', ',', '.', ';') ?: raw.trim()
+        return canonicalizeYouTubeUrl(first)
     }
 
     fun isValidWebUrl(url: String): Boolean {
@@ -51,13 +92,16 @@ object VideoFormatFetcher {
     }
 
     fun resolveRedirectUrl(rawUrl: String): String {
+        // Never send a bare OkHttp GET to YouTube — canonicalize locally to avoid HTTP 429 & consent/sorry redirects
+        if (isYouTubeUrl(rawUrl)) {
+            return canonicalizeYouTubeUrl(rawUrl)
+        }
         val lower = rawUrl.lowercase()
         val isShortOrShare = lower.contains("/share/") ||
             lower.contains("fb.watch") ||
             lower.contains("vm.tiktok.com") ||
             lower.contains("vt.tiktok.com") ||
             lower.contains("pin.it") ||
-            lower.contains("youtu.be") ||
             lower.contains("t.co/") ||
             lower.contains("redd.it") ||
             lower.contains("dai.ly") ||
@@ -80,12 +124,14 @@ object VideoFormatFetcher {
                 .build()
             httpClient.newCall(req).execute().use { res ->
                 val finalUrl = res.request.url.toString()
+                if (isYouTubeUrl(finalUrl)) {
+                    return canonicalizeYouTubeUrl(finalUrl)
+                }
                 if (finalUrl.contains("/reel/") ||
                     finalUrl.contains("/watch") ||
                     finalUrl.contains("/videos/") ||
                     finalUrl.contains("/p/") ||
-                    finalUrl.contains("/status/") ||
-                    finalUrl.contains("youtube.com/watch")
+                    finalUrl.contains("/status/")
                 ) {
                     return finalUrl
                 }
@@ -108,8 +154,8 @@ object VideoFormatFetcher {
                     .map { it.replace("&amp;", "&").trim() }
                     .firstOrNull { isValidWebUrl(it) && !it.contains("/login") && !it.contains("/share/") }
                 when {
-                    candidate != null -> candidate
-                    isValidWebUrl(finalUrl) -> finalUrl
+                    candidate != null -> canonicalizeYouTubeUrl(candidate)
+                    isValidWebUrl(finalUrl) -> canonicalizeYouTubeUrl(finalUrl)
                     else -> rawUrl
                 }
             }
@@ -126,14 +172,27 @@ object VideoFormatFetcher {
             return fallbackMetadata(resolvedUrl, "Using default formats")
         }
 
+        val isYt = isYouTubeUrl(resolvedUrl)
+        val ytCookiesFile = if (isYt) YouTubeCookieStore.getCookiesFileIfValid(context) else null
+
         return try {
             val infoReq = com.yausername.youtubedl_android.YoutubeDLRequest(resolvedUrl).apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--no-check-certificates")
                 addOption("--geo-bypass")
-                addOption("--user-agent", DESKTOP_UA)
                 addOption("--socket-timeout", "15")
+                if (isYt) {
+                    // Use InnerTube API client directly instead of scraping watch webpage HTML (avoids HTTP 429)
+                    if (ytCookiesFile != null && ytCookiesFile.exists()) {
+                        addOption("--cookies", ytCookiesFile.absolutePath)
+                        addOption("--extractor-args", "youtube:player_client=mweb,tv_embedded")
+                    } else {
+                        addOption("--extractor-args", "youtube:player_client=android_vr,tv_simply")
+                    }
+                } else {
+                    addOption("--user-agent", DESKTOP_UA)
+                }
             }
             val info = YoutubeDL.getInstance().getInfo(infoReq)
             val title = info.title?.takeIf { it.isNotBlank() } ?: resolvedUrl
