@@ -204,7 +204,7 @@ object VideoDownloadEngine {
             val lowerUrl = resolvedUrl.lowercase()
             val isFb = lowerUrl.contains("facebook.com") || lowerUrl.contains("fb.watch")
             val isYt = VideoFormatFetcher.isYouTubeUrl(resolvedUrl)
-            val ytCookiesFile = if (isYt) YouTubeCookieStore.getCookiesFileIfValid(context) else null
+            val ytCookiesFile = if (isYt) YouTubeCookieStore.createWorkingCookieCopy(context, tempDir) else null
 
             // 1. Primary: embedded yt-dlp engine on device IP with --continue + turbo aria2c multi-connection
             if (LocalDownloaderApp.ensureEngineReady(context)) {
@@ -266,16 +266,16 @@ object VideoDownloadEngine {
                     val clientOrder = if (ytCookiesFile != null) {
                         listOf(
                             Triple("tv_simply", null, ytCookiesFile),
-                            Triple("android_vr", null, null),
-                            Triple("tv", null, null),
-                            Triple("android_vr", "ipv6", null)
+                            Triple("android_vr", "ipv6", null),
+                            Triple("tv", null, ytCookiesFile),
+                            Triple("android_vr", null, null)
                         )
                     } else {
                         listOf(
+                            Triple("android_vr", "ipv6", null),
                             Triple("tv_simply", null, null),
                             Triple("tv", null, null),
                             Triple("android_sdkless", null, null),
-                            Triple("android_vr", "ipv6", null),
                             Triple("mweb", null, null)
                         )
                     }
@@ -462,7 +462,10 @@ object VideoDownloadEngine {
                 // Resume any previously half-downloaded fragments or .part files automatically
                 addOption("--continue")
                 addOption("--concurrent-fragments", if (isYouTube) "2" else if (isFacebook) "4" else "8")
-                addOption("--http-chunk-size", "10M")
+                if (!isYouTube) {
+                    // Chunked range requests trigger YouTube bot/429 throttling on flagged IPs
+                    addOption("--http-chunk-size", "10M")
+                }
                 addOption("--buffer-size", "128K")
                 when (forceIpMode) {
                     "ipv4" -> addOption("--force-ipv4")

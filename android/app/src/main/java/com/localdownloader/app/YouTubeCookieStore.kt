@@ -31,6 +31,23 @@ object YouTubeCookieStore {
         return if (hasValidCookies(context)) cookieFile(context) else null
     }
 
+    /**
+     * Copies saved YouTube cookies to a disposable temp file before passing to yt-dlp,
+     * because yt-dlp writes back to --cookies on exit and can corrupt or clear login tokens
+     * if YouTube responds with HTTP 429 or a bot-check page.
+     */
+    fun createWorkingCookieCopy(context: Context, destDir: File): File? {
+        val src = getCookiesFileIfValid(context) ?: return null
+        return try {
+            destDir.mkdirs()
+            val copy = File(destDir, "yt_cookies_work.txt")
+            src.copyTo(copy, overwrite = true)
+            copy
+        } catch (_: Exception) {
+            src
+        }
+    }
+
     fun hasWebViewAuthCookies(): Boolean {
         val cm = try {
             CookieManager.getInstance()
@@ -55,6 +72,7 @@ object YouTubeCookieStore {
         val targets = listOf(
             "https://www.youtube.com" to ".youtube.com",
             "https://m.youtube.com" to ".youtube.com",
+            "https://consent.youtube.com" to ".youtube.com",
             "https://accounts.google.com" to ".google.com"
         )
 

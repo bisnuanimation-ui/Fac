@@ -173,7 +173,11 @@ object VideoFormatFetcher {
         }
 
         val isYt = isYouTubeUrl(resolvedUrl)
-        val ytCookiesFile = if (isYt) YouTubeCookieStore.getCookiesFileIfValid(context) else null
+        val ytCookiesTempCopy = if (isYt) {
+            YouTubeCookieStore.createWorkingCookieCopy(context, java.io.File(context.cacheDir, "yt_info_tmp"))
+        } else {
+            null
+        }
 
         return try {
             val infoReq = com.yausername.youtubedl_android.YoutubeDLRequest(resolvedUrl).apply {
@@ -184,8 +188,8 @@ object VideoFormatFetcher {
                 addOption("--socket-timeout", "15")
                 if (isYt) {
                     // Use InnerTube API client directly instead of scraping watch webpage HTML (avoids HTTP 429)
-                    if (ytCookiesFile != null && ytCookiesFile.exists()) {
-                        addOption("--cookies", ytCookiesFile.absolutePath)
+                    if (ytCookiesTempCopy != null && ytCookiesTempCopy.exists()) {
+                        addOption("--cookies", ytCookiesTempCopy.absolutePath)
                         addOption("--extractor-args", "youtube:player_client=mweb,tv_embedded")
                     } else {
                         addOption("--extractor-args", "youtube:player_client=android_vr,tv_simply")
@@ -275,6 +279,13 @@ object VideoFormatFetcher {
             )
         } catch (_: Exception) {
             fallbackMetadata(resolvedUrl, "Choose High or Low resolution")
+        } finally {
+            try {
+                if (ytCookiesTempCopy != null && ytCookiesTempCopy.parentFile?.name == "yt_info_tmp") {
+                    ytCookiesTempCopy.delete()
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 

@@ -351,6 +351,9 @@ class DownloadService : Service() {
 
                 val isYtBotBlock = errText.contains("verification", ignoreCase = true) ||
                     errText.contains("not a bot", ignoreCase = true) ||
+                    errText.contains("429", ignoreCase = true) ||
+                    errText.contains("rate-limited", ignoreCase = true) ||
+                    errText.contains("too many requests", ignoreCase = true) ||
                     errText.contains("warp", ignoreCase = true)
 
                 val errTitle = if (isOffline) {
