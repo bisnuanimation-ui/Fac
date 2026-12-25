@@ -68,7 +68,7 @@ android {
 }
 
 dependencies {
-    def youtubedlAndroid = '0.17.2'
+    def youtubedlAndroid = '0.18.1'
 
     // Core Android & Material UI
     implementation 'androidx.core:core-ktx:1.13.1'

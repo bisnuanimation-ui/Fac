@@ -246,7 +246,14 @@ object VideoDownloadEngine {
             val isYt = VideoFormatFetcher.isYouTubeUrl(resolvedUrl)
             val ytCookiesFile = if (isYt) YouTubeCookieStore.createWorkingCookieCopy(context, tempDir) else null
 
-            // 1. Primary: embedded yt-dlp engine on device IP with --continue + turbo aria2c multi-connection
+            // 1. Primary: embedded yt-dlp 0.18.1 engine (with QuickJS JS runtime) on device IP with --continue
+            val qjsPath = try {
+                java.io.File(context.applicationInfo.nativeLibraryDir, "libqjs.so")
+                    .takeIf { it.exists() && it.canExecute() }
+                    ?.absolutePath
+            } catch (_: Exception) {
+                null
+            }
             if (LocalDownloaderApp.ensureEngineReady(context)) {
                 val primarySelector = if (isYt) {
                     if (resolvedSpec.isAudio) {
@@ -259,8 +266,8 @@ object VideoDownloadEngine {
                 } else {
                     resolvedSpec.formatSelector
                 }
-                // For YouTube, let up-to-date yt-dlp choose its best default client when cookieless,
-                // or use web_safari/ios/tv clients in fallback rotation (avoid forcing deprecated android_vr first).
+                // For YouTube, let up-to-date yt-dlp 0.18.1 + QuickJS choose its best default client first,
+                // or use web_safari/ios/tv clients in fallback rotation.
                 val first = tryYtDlp(
                     tempDir,
                     resolvedSpec,
@@ -268,7 +275,9 @@ object VideoDownloadEngine {
                     onProgress,
                     extraYouTubeClients = if (isYt && ytCookiesFile != null) "mweb,web_safari" else null,
                     useAria2c = LocalDownloaderApp.isAria2cReady() && !isFb && !isYt,
-                    cookiesFile = ytCookiesFile
+                    cookiesFile = ytCookiesFile,
+                    quickJsPath = qjsPath,
+                    useEjsRemote = isYt && qjsPath != null
                 )
                 downloadedFile = first.file
                 lastError = first.errorSummary
@@ -349,7 +358,9 @@ object VideoDownloadEngine {
                             onProgress,
                             extraYouTubeClients = client,
                             forceIpMode = ipMode,
-                            cookiesFile = cookieForAttempt
+                            cookiesFile = cookieForAttempt,
+                            quickJsPath = qjsPath,
+                            useEjsRemote = qjsPath != null
                         )
                         downloadedFile = attempt.file
                         val isIpv6Unreachable = ipMode == "ipv6" && isIpv6OnlyUnreachableError(attempt.errorSummary)
@@ -388,15 +399,17 @@ object VideoDownloadEngine {
                         } catch (_: Exception) {
                         }
                     }
-                    try { Thread.sleep(800L) } catch (_: InterruptedException) { }
-                    // Retry with freshly updated yt-dlp default client rotation (no hardcoded client override)
+                    try { Thread.sleep(600L) } catch (_: InterruptedException) { }
+                    // Retry with freshly updated yt-dlp default client rotation + QuickJS runtime
                     val updatedRetry = tryYtDlp(
                         tempDir,
                         resolvedSpec,
                         if (resolvedSpec.isAudio) "ba/b" else "bv*+ba/b",
                         onProgress,
                         extraYouTubeClients = null,
-                        cookiesFile = ytCookiesFile
+                        cookiesFile = ytCookiesFile,
+                        quickJsPath = qjsPath,
+                        useEjsRemote = isYt && qjsPath != null
                     )
                     downloadedFile = updatedRetry.file
                     if (!updatedRetry.errorSummary.isNullOrBlank()) lastError = updatedRetry.errorSummary
@@ -414,7 +427,9 @@ object VideoDownloadEngine {
                         selector = null,
                         onProgress = onProgress,
                         extraYouTubeClients = if (ytCookiesFile != null) "web_safari,ios" else "ios,web_safari",
-                        cookiesFile = ytCookiesFile
+                        cookiesFile = ytCookiesFile,
+                        quickJsPath = qjsPath,
+                        useEjsRemote = qjsPath != null
                     )
                     downloadedFile = autoFormatAttempt.file
                     if (!autoFormatAttempt.errorSummary.isNullOrBlank()) lastError = autoFormatAttempt.errorSummary
@@ -459,8 +474,37 @@ object VideoDownloadEngine {
                     ?: "Download engine could not initialize."
             }
 
-            // 2. Fallback: high-speed multi-connection / resumable HTTP direct extractor on device IP
-            // Skip HTML scraping for YouTube — YouTube never exposes direct MP4 in HTML and extra requests worsen HTTP 429
+            // 2. Fast native Kotlin YouTube InnerTube fallback (0.3s API call + 6x parallel turbo download!)
+            if (downloadedFile == null && isYt && isNetworkConnected(context)) {
+                onProgress(20, "Using fast direct YouTube stream...")
+                val requestedHeight = Regex("""height<=(\d+)""").find(resolvedSpec.formatSelector)
+                    ?.groupValues?.get(1)?.toIntOrNull() ?: 720
+                val directYt = YouTubeInnerTubeExtractor.extractBestDirectStream(
+                    context = context,
+                    videoUrlOrId = resolvedUrl,
+                    isAudio = resolvedSpec.isAudio,
+                    targetHeight = requestedHeight
+                )
+                if (directYt != null) {
+                    val directRes = downloadStreamResumableOrParallel(
+                        mediaUrl = directYt.url,
+                        tempDir = tempDir,
+                        title = directYt.title,
+                        onProgress = onProgress,
+                        referer = "https://www.youtube.com/",
+                        customUserAgent = directYt.userAgent,
+                        forcedExt = directYt.ext,
+                        knownTotalBytes = directYt.contentLength
+                    )
+                    if (directRes.file != null) {
+                        downloadedFile = directRes.file
+                    } else if (lastError.isNullOrBlank()) {
+                        lastError = directRes.errorSummary
+                    }
+                }
+            }
+
+            // 3. Fallback: high-speed multi-connection / resumable HTTP direct extractor on device IP (non-YouTube)
             if (downloadedFile == null && !isYt && isNetworkConnected(context)) {
                 onProgress(18, "Scanning direct stream...")
                 val direct = tryDirectHttpFallback(tempDir, resolvedUrl, onProgress)
@@ -516,7 +560,9 @@ object VideoDownloadEngine {
         extraYouTubeClients: String? = null,
         useAria2c: Boolean = false,
         forceIpMode: String? = null,
-        cookiesFile: File? = null
+        cookiesFile: File? = null,
+        quickJsPath: String? = null,
+        useEjsRemote: Boolean = false
     ): AttemptResult {
         return try {
             val lowerUrl = spec.url.lowercase()
@@ -541,16 +587,22 @@ object VideoDownloadEngine {
                 addOption("--geo-bypass")
                 // Resume any previously half-downloaded fragments or .part files automatically
                 addOption("--continue")
-                addOption("--concurrent-fragments", if (isYouTube) "2" else if (isFacebook) "4" else "8")
+                addOption("--concurrent-fragments", if (isYouTube) "4" else if (isFacebook) "6" else "8")
                 if (!isYouTube) {
                     // Chunked range requests trigger YouTube bot/429 throttling on flagged IPs
                     addOption("--http-chunk-size", "10M")
                 }
-                addOption("--buffer-size", "128K")
+                addOption("--buffer-size", "256K")
                 when (forceIpMode) {
                     "ipv4" -> addOption("--force-ipv4")
                     "ipv6" -> addOption("--force-ipv6")
                     else -> Unit
+                }
+                if (isYouTube && !quickJsPath.isNullOrBlank()) {
+                    addOption("--js-runtimes", "quickjs:$quickJsPath")
+                    if (useEjsRemote) {
+                        addOption("--remote-components", "ejs:github")
+                    }
                 }
                 addOption("--socket-timeout", "20")
                 addOption("--retries", "5")
@@ -609,6 +661,24 @@ object VideoDownloadEngine {
         } catch (e: Exception) {
             val msg = e.localizedMessage?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(160)
             val lower = msg.orEmpty().lowercase()
+            // Gracefully retry without --js-runtimes / --remote-components if an older yt-dlp rejects those flags
+            if ((quickJsPath != null || useEjsRemote) &&
+                (lower.contains("no such option") && (lower.contains("js-runtimes") || lower.contains("remote-components")))
+            ) {
+                return tryYtDlp(
+                    tempDir = tempDir,
+                    spec = spec,
+                    selector = selector,
+                    onProgress = onProgress,
+                    userAgent = userAgent,
+                    extraYouTubeClients = extraYouTubeClients,
+                    useAria2c = useAria2c,
+                    forceIpMode = forceIpMode,
+                    cookiesFile = cookiesFile,
+                    quickJsPath = null,
+                    useEjsRemote = false
+                )
+            }
             val netErr = e is IOException ||
                 lower.contains("resolve host") ||
                 lower.contains("timed out") ||
@@ -753,27 +823,33 @@ object VideoDownloadEngine {
         tempDir: File,
         title: String,
         onProgress: (Int, String) -> Unit,
-        referer: String? = null
+        referer: String? = null,
+        customUserAgent: String? = null,
+        forcedExt: String? = null,
+        knownTotalBytes: Long = -1L
     ): AttemptResult {
         return try {
+            val ua = customUserAgent?.takeIf { it.isNotBlank() } ?: MOBILE_UA
             val safeTitle = title.replace(Regex("[^a-zA-Z0-9\\s_-]"), "").trim().ifBlank {
                 "video_${mediaUrl.hashCode().toUInt()}"
             }
             val headReq = Request.Builder()
                 .url(mediaUrl)
                 .head()
-                .header("User-Agent", MOBILE_UA)
+                .header("User-Agent", ua)
                 .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
                 .build()
 
-            var totalLength = -1L
-            var acceptsRanges = false
+            var totalLength = knownTotalBytes
+            var acceptsRanges = knownTotalBytes >= 2L * 1024L * 1024L
             var headContentType = ""
             try {
                 httpClient.newCall(headReq).execute().use { res ->
                     if (res.isSuccessful) {
-                        totalLength = res.header("Content-Length")?.toLongOrNull() ?: -1L
-                        acceptsRanges = res.header("Accept-Ranges").orEmpty().contains("bytes", ignoreCase = true)
+                        val headerLen = res.header("Content-Length")?.toLongOrNull() ?: -1L
+                        if (headerLen > 0L) totalLength = headerLen
+                        val ar = res.header("Accept-Ranges").orEmpty()
+                        if (ar.isNotBlank()) acceptsRanges = ar.contains("bytes", ignoreCase = true)
                         headContentType = res.header("Content-Type").orEmpty().lowercase()
                     }
                 }
@@ -784,14 +860,15 @@ object VideoDownloadEngine {
                 return AttemptResult(null, "Not a media stream")
             }
 
-            val ext = if (headContentType.contains("webm")) "webm" else "mp4"
+            val ext = forcedExt?.takeIf { it.isNotBlank() }
+                ?: if (headContentType.contains("webm")) "webm" else "mp4"
             val partFile = File(tempDir, "$safeTitle.$ext.part")
             val finalFile = File(tempDir, "$safeTitle.$ext")
             val existingBytes = if (partFile.exists()) partFile.length() else 0L
 
-            // Multi-connection 4x parallel turbo download for fresh Range-capable files >= 2 MB
+            // Multi-connection 6x parallel turbo download for fresh Range-capable files >= 2 MB
             if (existingBytes == 0L && acceptsRanges && totalLength >= 2L * 1024L * 1024L) {
-                val parallelOk = downloadParallelChunks(mediaUrl, partFile, totalLength, referer, onProgress)
+                val parallelOk = downloadParallelChunks(mediaUrl, partFile, totalLength, referer, ua, onProgress)
                 if (parallelOk && partFile.exists() && partFile.length() >= totalLength) {
                     if (finalFile.exists()) finalFile.delete()
                     partFile.renameTo(finalFile)
@@ -799,7 +876,6 @@ object VideoDownloadEngine {
                 }
                 // Partial progress remains in partFile if network dropped!
                 if (partFile.exists() && partFile.length() > 0L) {
-                    // Fall through to single-stream Range resume OR return network error cleanly
                     if (partFile.length() >= totalLength) {
                         if (finalFile.exists()) finalFile.delete()
                         partFile.renameTo(finalFile)
@@ -811,8 +887,8 @@ object VideoDownloadEngine {
             // Single-stream with HTTP Range resume from exact existingBytes!
             val reqBuilder = Request.Builder()
                 .url(mediaUrl)
-                .header("User-Agent", MOBILE_UA)
-                .header("Accept", "video/mp4,video/*,*/*;q=0.5")
+                .header("User-Agent", ua)
+                .header("Accept", "*/*")
             if (!referer.isNullOrBlank()) reqBuilder.header("Referer", referer)
             val resumeOffset = if (partFile.exists()) partFile.length() else 0L
             if (resumeOffset > 0L) {
@@ -841,7 +917,7 @@ object VideoDownloadEngine {
 
                 body.byteStream().use { input ->
                     FileOutputStream(partFile, isPartial206).use { output ->
-                        val buffer = ByteArray(128 * 1024)
+                        val buffer = ByteArray(256 * 1024)
                         var read: Int
                         while (input.read(buffer).also { read = it } != -1) {
                             output.write(buffer, 0, read)
@@ -879,9 +955,10 @@ object VideoDownloadEngine {
         destPartFile: File,
         totalLength: Long,
         referer: String?,
+        userAgent: String,
         onProgress: (Int, String) -> Unit
     ): Boolean {
-        val workers = 4
+        val workers = 6
         val chunkSize = totalLength / workers
         val totalRead = AtomicLong(0L)
         val failed = AtomicBoolean(false)
@@ -898,7 +975,7 @@ object VideoDownloadEngine {
                     try {
                         val req = Request.Builder()
                             .url(mediaUrl)
-                            .header("User-Agent", MOBILE_UA)
+                            .header("User-Agent", userAgent)
                             .header("Range", "bytes=$start-$end")
                             .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
                             .build()
@@ -914,14 +991,14 @@ object VideoDownloadEngine {
                             body.byteStream().use { input ->
                                 RandomAccessFile(destPartFile, "rw").use { raf ->
                                     raf.seek(start)
-                                    val buf = ByteArray(128 * 1024)
+                                    val buf = ByteArray(256 * 1024)
                                     var r: Int
                                     while (input.read(buf).also { r = it } != -1) {
                                         if (failed.get()) break
                                         raf.write(buf, 0, r)
                                         val done = totalRead.addAndGet(r.toLong())
                                         val pct = ((done * 100) / totalLength).toInt().coerceIn(0, 99)
-                                        onProgress(pct, "Turbo 4x... $pct%")
+                                        onProgress(pct, "Turbo 6x... $pct%")
                                     }
                                 }
                             }

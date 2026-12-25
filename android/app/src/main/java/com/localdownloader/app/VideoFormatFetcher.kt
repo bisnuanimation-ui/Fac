@@ -276,7 +276,14 @@ object VideoFormatFetcher {
                 options = options
             )
         } catch (_: Exception) {
-            fallbackMetadata(resolvedUrl, "Choose High or Low resolution")
+            val fastTitle = if (isYt) {
+                try { YouTubeInnerTubeExtractor.fetchTitleOnly(context, resolvedUrl) } catch (_: Exception) { null }
+            } else {
+                null
+            }
+            fallbackMetadata(resolvedUrl, "Choose High or Low resolution").let { meta ->
+                if (!fastTitle.isNullOrBlank()) meta.copy(title = fastTitle) else meta
+            }
         } finally {
             try {
                 if (ytCookiesTempCopy != null && ytCookiesTempCopy.parentFile?.name == "yt_info_tmp") {
