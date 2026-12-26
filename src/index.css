@@ -22,10 +22,104 @@
 }
 
 @keyframes eq-bar {
-  0%, 100% { transform: scaleY(0.35); }
+  0%, 100% { transform: scaleY(0.3); }
   50% { transform: scaleY(1); }
 }
 
-.eq-bar-1 { animation: eq-bar 0.7s ease-in-out infinite; transform-origin: bottom; }
-.eq-bar-2 { animation: eq-bar 0.55s ease-in-out 0.15s infinite; transform-origin: bottom; }
-.eq-bar-3 { animation: eq-bar 0.8s ease-in-out 0.3s infinite; transform-origin: bottom; }
+.eq-bar-1 { animation: eq-bar 0.72s ease-in-out infinite; transform-origin: bottom; }
+.eq-bar-2 { animation: eq-bar 0.52s ease-in-out 0.14s infinite; transform-origin: bottom; }
+.eq-bar-3 { animation: eq-bar 0.84s ease-in-out 0.28s infinite; transform-origin: bottom; }
+
+@keyframes spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.spin-slow {
+  animation: spin-slow 9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eq-bar-1, .eq-bar-2, .eq-bar-3, .spin-slow {
+    animation: none;
+  }
+}
+
+/* Signature frosted glass surfaces inspired by the 3D coverflow player references */
+.glass-pill {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.05) 100%);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 20px 50px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.glass-pill-light {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.92) 0%, rgba(246, 247, 249, 0.86) 100%);
+  backdrop-filter: blur(24px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.12);
+}
+
+.glass-card-surface {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.10) 0%, rgba(20, 20, 24, 0.72) 100%);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 28px 64px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.coverflow-stage {
+  perspective: 1200px;
+  perspective-origin: center center;
+}
+
+.coverflow-card {
+  transition:
+    transform 420ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 380ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 380ms cubic-bezier(0.16, 1, 0.3, 1);
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
+}
+
+/* Crisp custom media scrubber matching reference minimalism */
+input[type='range'].media-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  outline: none;
+}
+
+input[type='range'].media-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type='range'].media-scrubber::-webkit-slider-thumb:hover {
+  transform: scale(1.25);
+}
+
+input[type='range'].media-scrubber::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}

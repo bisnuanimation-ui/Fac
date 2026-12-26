@@ -43,6 +43,7 @@ import {
   RefreshCw,
   Repeat,
   RotateCcw,
+  RotateCw,
   Scissors,
   Settings,
   Share2,
@@ -79,6 +80,7 @@ import {
 } from './firebase';
 import {DEFAULT_REMOTE_SETTINGS, fetchAppRemoteSettings, type AppRemoteSettings} from './remoteConfig';
 import {deleteVaultItem, listVaultItems, saveVaultItem, type VaultItemRecord} from './vaultStorage';
+import {GlassCoverflowPlayer} from './components/GlassCoverflowPlayer';
 
 interface LocalMediaItem {
   id: string;
@@ -181,7 +183,7 @@ const APP_THEMES: AppThemeConfig[] = [
   },
 ];
 
-const APP_LOGO_SRC = '/app-logo.jpg';
+const APP_LOGO_SRC = '/favicon.svg';
 const SIGNED_PHONE_KEY = 'local_downloader_signed_phone_v1';
 const PERMISSIONS_DONE_KEY = 'local_downloader_permissions_v1';
 const THEME_STORAGE_KEY = 'local_downloader_theme_v1';
@@ -2096,16 +2098,24 @@ export default function App() {
         className="hidden"
       />
 
-      {/* Clean Top App Bar (Logo + Title ONLY — No VIP, No Clean/Download/FB/TG, No Search) */}
-      <header className="w-full max-w-[960px] mx-auto px-4 pt-3 pb-2 flex items-center justify-between gap-2">
+      {/* Clean Frosted Glass Top App Bar */}
+      <header className="w-full max-w-[1040px] mx-auto px-4 pt-3 pb-2.5 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <img
             src={APP_LOGO_SRC}
             alt="local downloader"
-            className="w-[30px] h-[30px] rounded-lg object-cover border border-white/10 shrink-0"
+            className="w-[34px] h-[34px] rounded-[10px] object-cover border border-white/15 shrink-0 shadow-lg"
           />
-          <span className="text-[19px] font-bold tracking-tight truncate">local downloader</span>
+          <span className="text-[19px] font-bold tracking-tight whitespace-nowrap shrink-0">local downloader</span>
         </div>
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className={`${theme.isLight ? 'glass-pill-light text-slate-900' : 'glass-pill text-white'} h-9 px-3.5 rounded-full text-[12px] font-semibold flex items-center gap-1.5 hover:brightness-110 transition whitespace-nowrap shrink-0 cursor-pointer`}
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Add Media
+        </button>
       </header>
 
       {/* In-App Update Notification Banner (mirrors Android cardUpdateBanner) */}
@@ -2151,7 +2161,59 @@ export default function App() {
 
       {/* TAB 1: VIDEO */}
       {bottomTab === 'video' && (
-        <main className="w-full max-w-[960px] mx-auto px-4 flex-1">
+        <main className="w-full max-w-[1040px] mx-auto px-4 flex-1 pb-6">
+          {/* 3D Glass Coverflow Showcase (Matches Reference Images 1, 3, 7) */}
+          <div className="mb-5">
+            <GlassCoverflowPlayer
+              items={items
+                .map((it, idx) => ({it, idx}))
+                .filter(({it}) => !it.isAudioOnly)
+                .map(({it, idx}) => ({
+                  id: it.id,
+                  title: it.title,
+                  subtitle: `${it.folderName} · ${formatDuration(it.durationSec)}`,
+                  thumbnailUrl: it.thumbnailUrl,
+                  isAudioOnly: it.isAudioOnly,
+                  durationSec: it.durationSec,
+                  globalIndex: idx,
+                }))}
+              currentIndex={currentIndex}
+              isPlaying={isPlaying}
+              currentTime={currentTime}
+              duration={duration}
+              isMuted={isMuted}
+              accent={theme.accent}
+              isLight={theme.isLight}
+              onSelectIndex={(globalIdx, openPlayer) => playAtIndex(globalIdx, Boolean(openPlayer))}
+              onTogglePlay={togglePlayPause}
+              onPrev={() => {
+                if (items.length > 0) playAtIndex((currentIndex - 1 + items.length) % items.length, false, true);
+              }}
+              onNext={() => {
+                if (items.length > 0) playAtIndex((currentIndex + 1) % items.length, false, true);
+              }}
+              onToggleMute={() => setIsMuted((v) => !v)}
+              onOpenQueue={() => {
+                if (currentItem) {
+                  setPlayerExpanded(true);
+                  setQueueOpen(true);
+                } else {
+                  fileInputRef.current?.click();
+                }
+              }}
+              onOpenTools={() => {
+                if (currentItem) {
+                  setPlayerExpanded(true);
+                  setMoreToolsOpen(true);
+                } else {
+                  setBottomTab('me');
+                  setMeThemesExpanded(true);
+                }
+              }}
+              onAddMedia={() => fileInputRef.current?.click()}
+            />
+          </div>
+
           {recentVideos.length > 0 && (
             <section className="mb-3">
               <div className="flex items-center justify-between mb-2">
@@ -2447,7 +2509,73 @@ export default function App() {
 
       {/* TAB 2: MUSIC */}
       {bottomTab === 'music' && (
-        <main className="w-full max-w-[960px] mx-auto px-4 flex-1">
+        <main className="w-full max-w-[1040px] mx-auto px-4 flex-1 pb-6">
+          {/* 3D Glass Coverflow Stage for Music (Matches Reference Images 1, 3, 7) */}
+          <div className="mb-5">
+            <GlassCoverflowPlayer
+              items={musicList.map((track) => ({
+                id: track.id,
+                title: track.title,
+                subtitle: `${track.folderName} · ${formatDuration(track.durationSec)}`,
+                thumbnailUrl: track.thumbnailUrl,
+                isAudioOnly: track.isAudioOnly,
+                durationSec: track.durationSec,
+                globalIndex: items.findIndex((x) => x.id === track.id),
+              }))}
+              currentIndex={currentIndex}
+              isPlaying={isPlaying}
+              currentTime={currentTime}
+              duration={duration}
+              isMuted={isMuted}
+              accent={theme.accent}
+              isLight={theme.isLight}
+              onSelectIndex={(globalIdx, openPlayer) => {
+                setScreenOffMode(true);
+                playAtIndex(globalIdx, Boolean(openPlayer));
+              }}
+              onTogglePlay={togglePlayPause}
+              onPrev={() => {
+                if (musicList.length === 0) return;
+                const pos = musicList.findIndex((t) => items.findIndex((x) => x.id === t.id) === currentIndex);
+                const prevTrack = musicList[(pos - 1 + musicList.length) % musicList.length];
+                const gIdx = items.findIndex((x) => x.id === prevTrack.id);
+                if (gIdx >= 0) {
+                  setScreenOffMode(true);
+                  playAtIndex(gIdx, false, true);
+                }
+              }}
+              onNext={() => {
+                if (musicList.length === 0) return;
+                const pos = musicList.findIndex((t) => items.findIndex((x) => x.id === t.id) === currentIndex);
+                const nextTrack = musicList[(pos + 1) % musicList.length];
+                const gIdx = items.findIndex((x) => x.id === nextTrack.id);
+                if (gIdx >= 0) {
+                  setScreenOffMode(true);
+                  playAtIndex(gIdx, false, true);
+                }
+              }}
+              onToggleMute={() => setIsMuted((v) => !v)}
+              onOpenQueue={() => {
+                if (currentItem) {
+                  setPlayerExpanded(true);
+                  setQueueOpen(true);
+                } else {
+                  fileInputRef.current?.click();
+                }
+              }}
+              onOpenTools={() => {
+                if (currentItem) {
+                  setPlayerExpanded(true);
+                  setMoreToolsOpen(true);
+                } else {
+                  setBottomTab('me');
+                  setMeThemesExpanded(true);
+                }
+              }}
+              onAddMedia={() => fileInputRef.current?.click()}
+            />
+          </div>
+
           <div className="flex items-center gap-6 border-b border-white/10 overflow-x-auto">
             {(['all', 'playlist', 'folder', 'album'] as const).map((tab) => {
               const active = musicSubTab === tab;
@@ -3305,13 +3433,12 @@ export default function App() {
         </main>
       )}
 
-      {/* Sticky Mini Player Bar */}
+      {/* Floating Glass Mini Player Card (Inspired by Reference Images 4 & 5) */}
       {currentItem && !playerExpanded && (
-        <div
-          style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
-          className="fixed bottom-[56px] left-0 right-0 z-30 border-t px-3.5 py-2"
-        >
-          <div className="max-w-[960px] mx-auto flex items-center gap-3">
+        <div className="fixed bottom-[68px] left-3 right-3 z-30 pointer-events-none">
+          <div
+            className={`${theme.isLight ? 'glass-pill-light text-slate-900' : 'glass-pill text-white'} pointer-events-auto max-w-[540px] mx-auto rounded-2xl px-3 py-2 flex items-center gap-3 relative overflow-hidden`}
+          >
             <button
               type="button"
               onClick={() => {
@@ -3320,45 +3447,89 @@ export default function App() {
               }}
               className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
             >
-              <div className="w-9 h-9 rounded-full bg-black border border-white/15 flex items-center justify-center shrink-0">
-                <Disc3 className={`w-6 h-6 text-[#9BA0A8] ${isPlaying ? 'animate-spin' : ''}`} />
+              <div className="w-11 h-11 rounded-full overflow-hidden bg-black/50 border-2 border-white/25 flex items-center justify-center shrink-0 shadow-lg relative">
+                {currentItem.thumbnailUrl ? (
+                  <img
+                    src={currentItem.thumbnailUrl}
+                    alt={currentItem.title}
+                    className={`w-full h-full object-cover ${isPlaying ? 'spin-slow' : ''}`}
+                  />
+                ) : (
+                  <Disc3
+                    style={{color: theme.accent}}
+                    className={`w-7 h-7 ${isPlaying ? 'spin-slow' : ''}`}
+                  />
+                )}
+                <span className="absolute w-2.5 h-2.5 rounded-full bg-[#0D0D0F] border border-white/40" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-[13px] font-medium truncate">{currentItem.title}</p>
-                <p style={{color: theme.muted}} className="text-[11px] truncate">
-                  {screenOffMode ? 'Background Audio Active' : currentItem.artistOrMeta}
+                <p className="text-[13px] font-semibold truncate">{currentItem.title}</p>
+                <p className="text-[11px] opacity-65 truncate tabular-nums">
+                  {formatDuration(currentTime)} / {formatDuration(duration || currentItem.durationSec || 0)}
                 </p>
               </div>
             </button>
 
-            <button
-              type="button"
-              onClick={() => togglePlayPause()}
-              aria-label={isPlaying ? 'Pause' : 'Play'}
-              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
-            >
-              {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                videoRef.current?.pause();
-                setCurrentIndex(-1);
-                setScreenOffMode(false);
-              }}
-              aria-label="Close mini player"
-              className="w-9 h-9 rounded-full flex items-center justify-center opacity-70 hover:opacity-100 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (items.length > 0) playAtIndex((currentIndex - 1 + items.length) % items.length, false, true);
+                }}
+                aria-label="Previous"
+                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/12 cursor-pointer"
+              >
+                <SkipBack className="w-4 h-4 fill-current" />
+              </button>
+              <button
+                type="button"
+                onClick={() => togglePlayPause()}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+                className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 cursor-pointer"
+              >
+                {isPlaying ? <Pause className="w-4.5 h-4.5 fill-current" /> : <Play className="w-4.5 h-4.5 fill-current ml-0.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (items.length > 0) playAtIndex((currentIndex + 1) % items.length, false, true);
+                }}
+                aria-label="Next"
+                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/12 cursor-pointer"
+              >
+                <SkipForward className="w-4 h-4 fill-current" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  videoRef.current?.pause();
+                  setCurrentIndex(-1);
+                  setScreenOffMode(false);
+                }}
+                aria-label="Close mini player"
+                className="w-8 h-8 rounded-full flex items-center justify-center opacity-70 hover:opacity-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Thin progress indicator along bottom edge */}
+            <div className="absolute bottom-0 left-0 right-0 h-[2.5px] bg-white/12">
+              <div
+                style={{
+                  width: `${duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}%`,
+                  backgroundColor: theme.accent,
+                }}
+                className="h-full transition-[width] duration-200"
+              />
+            </div>
           </div>
         </div>
       )}
 
-      {/* Bottom Navigation Bar (VIDEO | MUSIC | DOWNLOAD | ME) */}
+      {/* Floating Frosted Glass Bottom Navigation Dock */}
       <nav
-        style={{backgroundColor: theme.surface, borderColor: theme.border}}
-        className="fixed bottom-0 left-0 right-0 z-40 h-[56px] border-t flex items-center justify-around"
+        className={`${theme.isLight ? 'glass-pill-light text-slate-900' : 'glass-pill text-white'} fixed bottom-2 left-3 right-3 max-w-[540px] mx-auto z-40 h-[52px] rounded-full flex items-center justify-around px-2`}
       >
         {(
           [
@@ -3375,11 +3546,13 @@ export default function App() {
               key={nav.id}
               type="button"
               onClick={() => setBottomTab(nav.id)}
-              style={{color: active ? theme.accent : theme.muted}}
-              className="flex-1 h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer"
+              style={active ? {color: theme.accent} : {color: theme.muted}}
+              className={`flex-1 h-9 rounded-full flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
+                active ? 'bg-white/10' : 'hover:bg-white/5'
+              }`}
             >
-              <Icon className="w-[18px] h-[18px]" />
-              <span className="text-[10px] font-semibold tracking-wide">{nav.label}</span>
+              <Icon className="w-[16px] h-[16px]" />
+              <span className="text-[9px] font-semibold tracking-wider">{nav.label}</span>
             </button>
           );
         })}
@@ -3569,62 +3742,164 @@ export default function App() {
           />
 
           {playerExpanded && currentItem && (currentItem.isAudioOnly || screenOffMode) ? (
-            /* PLAYit Vinyl Audio Stage */
+            /* Focused Ambient Artwork & Glass Card Stage (Matches Reference Image 2 & Image 6) */
             <div
               onClick={(e) => e.stopPropagation()}
-              className="absolute inset-0 z-10 flex items-center justify-center bg-[#0B0C0E]"
+              className="absolute inset-0 z-10 flex items-center justify-center overflow-hidden bg-[#141210]"
             >
-              <div className="flex flex-col items-center text-center p-6 max-w-[380px] cursor-default">
-                <div className="w-36 h-36 rounded-full bg-[#18191E] border-4 border-white/10 shadow-2xl flex items-center justify-center mb-5 relative">
-                  <Disc3
-                    style={{color: theme.accent}}
-                    className={`w-24 h-24 ${isPlaying ? 'animate-spin' : ''}`}
-                  />
-                </div>
-                <p className="text-[16px] font-semibold line-clamp-1">{currentItem.title}</p>
-                <p className="mt-1.5 text-[12px] text-[#9BA0A8] leading-relaxed">
-                  Audio can be background played while using other apps or lock screen
-                </p>
+              {currentItem.thumbnailUrl && (
+                <img
+                  src={currentItem.thumbnailUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 w-full h-full object-cover scale-125 blur-[64px] opacity-45"
+                />
+              )}
+              <div
+                aria-hidden="true"
+                style={{
+                  background:
+                    'radial-gradient(ellipse 75% 65% at 50% 35%, rgba(112, 86, 62, 0.32) 0%, rgba(16, 15, 16, 0.85) 75%)',
+                }}
+                className="pointer-events-none absolute inset-0"
+              />
 
-                <div className="mt-5 grid grid-cols-2 gap-2.5 w-full">
-                  {!currentItem.isAudioOnly && (
+              <div className="relative z-10 flex flex-col items-center text-center px-5 pt-16 pb-10 w-full max-w-[390px] cursor-default">
+                {/* Large Rounded Artwork Card */}
+                <div className="w-[240px] h-[240px] sm:w-[272px] sm:h-[272px] rounded-[28px] overflow-hidden border border-white/18 shadow-2xl bg-[#1a181b] flex items-center justify-center mb-6 relative">
+                  {currentItem.thumbnailUrl ? (
+                    <img
+                      src={currentItem.thumbnailUrl}
+                      alt={currentItem.title}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Disc3
+                      style={{color: theme.accent}}
+                      className={`w-28 h-28 ${isPlaying ? 'spin-slow' : ''}`}
+                    />
+                  )}
+                </div>
+
+                {/* Frosted Glass Now-Playing Control Card (Image 2 Layout) */}
+                <div className="glass-card-surface w-full rounded-[24px] p-4 sm:p-5">
+                  <div className="flex items-center justify-between gap-2 text-left">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[16px] font-bold text-white truncate">{currentItem.title}</p>
+                      <p className="text-[12px] text-white/60 truncate mt-0.5">{currentItem.artistOrMeta}</p>
+                    </div>
+                    <div className="flex items-end gap-[2px] h-4 shrink-0">
+                      <span className={`w-[2.5px] h-full rounded-full bg-white/75 ${isPlaying ? 'eq-bar-1' : 'scale-y-50'}`} />
+                      <span className={`w-[2.5px] h-full rounded-full bg-white/75 ${isPlaying ? 'eq-bar-2' : 'scale-y-75'}`} />
+                      <span className={`w-[2.5px] h-full rounded-full bg-white/75 ${isPlaying ? 'eq-bar-3' : 'scale-y-40'}`} />
+                    </div>
+                  </div>
+
+                  {/* Crisp Scrubber + Elapsed / Remaining Timestamps */}
+                  <div className="mt-4 flex items-center gap-2.5">
+                    <span className="text-[11px] text-white/75 tabular-nums w-10 text-left">
+                      {formatDuration(currentTime)}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(duration || currentItem.durationSec || 0, 1)}
+                      step={0.25}
+                      value={currentTime}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setCurrentTime(val);
+                        if (videoRef.current) videoRef.current.currentTime = val;
+                      }}
+                      className="media-scrubber flex-1 cursor-pointer"
+                    />
+                    <span className="text-[11px] text-white/75 tabular-nums w-11 text-right">
+                      -{formatDuration(Math.max(0, (duration || currentItem.durationSec || 0) - currentTime))}
+                    </span>
+                  </div>
+
+                  {/* Circular 10s Skip + Center Pause/Play Row */}
+                  <div className="mt-4 flex items-center justify-center gap-6">
                     <button
                       type="button"
-                      onClick={() => setScreenOffMode(false)}
-                      className="min-h-[42px] px-3 rounded-xl bg-white/10 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      onClick={() => {
+                        const target = Math.max(0, currentTime - 10);
+                        setCurrentTime(target);
+                        if (videoRef.current) videoRef.current.currentTime = target;
+                      }}
+                      aria-label="Back 10 seconds"
+                      className="w-11 h-11 rounded-full border border-white/25 hover:bg-white/10 flex flex-col items-center justify-center relative cursor-pointer transition active:scale-95"
                     >
-                      <Play className="w-3.5 h-3.5" /> Back to video
+                      <RotateCcw className="w-5 h-5 text-white" />
+                      <span className="text-[8px] font-bold leading-none absolute -bottom-0.5 bg-[#1b1a1c] px-1 rounded text-white">10</span>
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={convertingAudio}
-                    onClick={() => void handleMakeAudio()}
-                    className="min-h-[42px] px-3 rounded-xl bg-white/10 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    {convertingAudio ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Music className="w-3.5 h-3.5" />}
-                    Save to mp3
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlayerExpanded(false);
-                      setBottomTab('me');
-                      setMeThemesExpanded(true);
-                    }}
-                    className="min-h-[42px] px-3 rounded-xl bg-white/10 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Palette className="w-3.5 h-3.5" /> Style Center
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setScreenOffMode((v) => !v)}
-                    style={screenOffMode ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
-                    className="min-h-[42px] px-3 rounded-xl bg-white/10 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer col-span-2"
-                  >
-                    <Headphones className="w-3.5 h-3.5" />
-                    {screenOffMode ? 'Background Play Active' : 'Turn on background play'}
-                  </button>
+
+                    <button
+                      type="button"
+                      onClick={togglePlayPause}
+                      aria-label={isPlaying ? 'Pause' : 'Play'}
+                      className="w-14 h-14 rounded-full bg-white text-[#111214] shadow-xl flex items-center justify-center cursor-pointer transition active:scale-95 hover:scale-105"
+                    >
+                      {isPlaying ? <Pause className="w-6 h-6 fill-current" /> : <Play className="w-6 h-6 fill-current ml-0.5" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const maxD = duration || currentItem.durationSec || 0;
+                        const target = maxD > 0 ? Math.min(maxD, currentTime + 10) : currentTime + 10;
+                        setCurrentTime(target);
+                        if (videoRef.current) videoRef.current.currentTime = target;
+                      }}
+                      aria-label="Forward 10 seconds"
+                      className="w-11 h-11 rounded-full border border-white/25 hover:bg-white/10 flex flex-col items-center justify-center relative cursor-pointer transition active:scale-95"
+                    >
+                      <RotateCw className="w-5 h-5 text-white" />
+                      <span className="text-[8px] font-bold leading-none absolute -bottom-0.5 bg-[#1b1a1c] px-1 rounded text-white">10</span>
+                    </button>
+                  </div>
+
+                  {/* Quick Actions */}
+                  <div className="mt-5 grid grid-cols-2 gap-2">
+                    {!currentItem.isAudioOnly && (
+                      <button
+                        type="button"
+                        onClick={() => setScreenOffMode(false)}
+                        className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5" /> Video
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={convertingAudio}
+                      onClick={() => void handleMakeAudio()}
+                      className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {convertingAudio ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Music className="w-3.5 h-3.5" />}
+                      Save MP3
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlayerExpanded(false);
+                        setBottomTab('me');
+                        setMeThemesExpanded(true);
+                      }}
+                      className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Palette className="w-3.5 h-3.5" /> Themes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScreenOffMode((v) => !v)}
+                      style={screenOffMode ? {backgroundColor: theme.accent, color: theme.accentText} : undefined}
+                      className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer col-span-2"
+                    >
+                      <Headphones className="w-3.5 h-3.5" />
+                      {screenOffMode ? 'Background Play Active' : 'Background Play'}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -3824,14 +4099,14 @@ export default function App() {
             )}
           </div>
 
-          {/* Bottom PLAYit Transport Controls */}
-          {playerExpanded && currentItem && !playerLocked && (playerControlsVisible || currentItem.isAudioOnly || screenOffMode) && (
+          {/* Bottom Transport Controls (Inspired by Reference Image 6) */}
+          {playerExpanded && currentItem && !playerLocked && !currentItem.isAudioOnly && !screenOffMode && playerControlsVisible && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="absolute bottom-0 left-0 right-0 z-20 p-3.5 bg-[#121317]/90 backdrop-blur-sm border-t border-white/10"
+              className="absolute bottom-3 left-3 right-3 max-w-[780px] mx-auto z-20 p-3.5 sm:px-5 rounded-3xl glass-pill"
             >
-              <div className="flex items-center gap-2.5">
-                <span className="text-[11px] tabular-nums w-11">{formatDuration(currentTime)}</span>
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] text-white/80 tabular-nums w-11">{formatDuration(currentTime)}</span>
                 <input
                   type="range"
                   min={0}
@@ -3843,38 +4118,64 @@ export default function App() {
                     setCurrentTime(val);
                     if (videoRef.current) videoRef.current.currentTime = val;
                   }}
-                  className="flex-1 accent-[#00D65B] cursor-pointer"
+                  style={{
+                    background: `linear-gradient(to right, #EF4444 0%, #EF4444 ${
+                      duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
+                    }%, rgba(255,255,255,0.22) ${
+                      duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
+                    }%, rgba(255,255,255,0.22) 100%)`,
+                  }}
+                  className="media-scrubber flex-1 cursor-pointer"
                 />
-                <span className="text-[11px] tabular-nums w-11 text-right">
+                <span className="text-[11px] text-white/80 tabular-nums w-11 text-right">
                   {formatDuration(duration || currentItem.durationSec || 0)}
                 </span>
               </div>
 
-              <div className="mt-2.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => playAtIndex((currentIndex - 1 + items.length) % items.length, true, true)}
-                    aria-label="Previous"
-                    className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                    onClick={() => {
+                      const target = Math.max(0, currentTime - 10);
+                      setCurrentTime(target);
+                      if (videoRef.current) videoRef.current.currentTime = target;
+                    }}
+                    aria-label="Back 10 seconds"
+                    className="w-10 h-10 rounded-full border border-white/25 hover:bg-white/10 flex items-center justify-center relative cursor-pointer"
                   >
-                    <SkipBack className="w-5 h-5" />
+                    <RotateCcw className="w-4 h-4" />
+                    <span className="text-[8px] font-bold leading-none absolute -bottom-0.5 bg-[#19191d] px-0.5 rounded">10</span>
                   </button>
                   <button
                     type="button"
                     onClick={togglePlayPause}
-                    style={{backgroundColor: theme.accent, color: theme.accentText}}
-                    className="w-11 h-11 rounded-full flex items-center justify-center cursor-pointer"
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                    className="w-11 h-11 rounded-full bg-white text-[#111214] shadow-lg flex items-center justify-center cursor-pointer transition active:scale-95"
                   >
-                    {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+                    {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const maxD = duration || currentItem.durationSec || 0;
+                      const target = maxD > 0 ? Math.min(maxD, currentTime + 10) : currentTime + 10;
+                      setCurrentTime(target);
+                      if (videoRef.current) videoRef.current.currentTime = target;
+                    }}
+                    aria-label="Forward 10 seconds"
+                    className="w-10 h-10 rounded-full border border-white/25 hover:bg-white/10 flex items-center justify-center relative cursor-pointer"
+                  >
+                    <RotateCw className="w-4 h-4" />
+                    <span className="text-[8px] font-bold leading-none absolute -bottom-0.5 bg-[#19191d] px-0.5 rounded">10</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => playAtIndex((currentIndex + 1) % items.length, true, true)}
                     aria-label="Next"
-                    className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                    className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
                   >
-                    <SkipForward className="w-5 h-5" />
+                    <SkipForward className="w-4 h-4 fill-current" />
                   </button>
                 </div>
 

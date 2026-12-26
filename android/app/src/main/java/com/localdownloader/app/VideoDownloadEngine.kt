@@ -38,13 +38,13 @@ object VideoDownloadEngine {
 
     private val httpClient = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 12
+            maxRequests = 40
+            maxRequestsPerHost = 16
         })
-        .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
         .followRedirects(true)
         .followSslRedirects(true)
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
@@ -672,12 +672,12 @@ object VideoDownloadEngine {
                 addOption("--geo-bypass")
                 // Resume any previously half-downloaded fragments or .part files automatically
                 addOption("--continue")
-                addOption("--concurrent-fragments", if (isYouTube) "4" else if (isFacebook) "6" else "8")
+                addOption("--concurrent-fragments", if (isYouTube) "6" else if (isFacebook) "8" else "12")
                 if (!isYouTube) {
                     // Chunked range requests trigger YouTube bot/429 throttling on flagged IPs
-                    addOption("--http-chunk-size", "10M")
+                    addOption("--http-chunk-size", "16M")
                 }
-                addOption("--buffer-size", "256K")
+                addOption("--buffer-size", "512K")
                 when (forceIpMode) {
                     "ipv4" -> addOption("--force-ipv4")
                     "ipv6" -> addOption("--force-ipv6")
@@ -697,7 +697,7 @@ object VideoDownloadEngine {
                     addOption("--downloader", "libaria2c.so")
                     addOption(
                         "--downloader-args",
-                        "aria2c:-c -x 8 -s 8 -j 8 -k 1M --min-split-size=1M --file-allocation=none --max-connection-per-server=8 --auto-file-renaming=false --allow-overwrite=true --connect-timeout=15 --timeout=30 --max-tries=5 --retry-wait=2"
+                        "aria2c:-c -x 16 -s 16 -j 16 -k 512K --min-split-size=512K --file-allocation=none --max-connection-per-server=16 --auto-file-renaming=false --allow-overwrite=true --connect-timeout=12 --timeout=30 --max-tries=5 --retry-wait=1"
                     )
                 }
 
@@ -996,7 +996,7 @@ object VideoDownloadEngine {
 
                 body.byteStream().use { input ->
                     FileOutputStream(partFile, isPartial206).use { output ->
-                        val buffer = ByteArray(256 * 1024)
+                        val buffer = ByteArray(512 * 1024)
                         var read: Int
                         while (input.read(buffer).also { read = it } != -1) {
                             output.write(buffer, 0, read)
@@ -1037,7 +1037,11 @@ object VideoDownloadEngine {
         userAgent: String,
         onProgress: (Int, String) -> Unit
     ): Boolean {
-        val workers = 6
+        val workers = when {
+            totalLength >= 15L * 1024L * 1024L -> 10
+            totalLength >= 5L * 1024L * 1024L -> 8
+            else -> 6
+        }
         val chunkSize = totalLength / workers
         val totalRead = AtomicLong(0L)
         val failed = AtomicBoolean(false)
@@ -1051,40 +1055,50 @@ object VideoDownloadEngine {
                 val start = idx * chunkSize
                 val end = if (idx == workers - 1) totalLength - 1L else ((idx + 1) * chunkSize) - 1L
                 pool.submit {
-                    try {
-                        val req = Request.Builder()
-                            .url(mediaUrl)
-                            .header("User-Agent", userAgent)
-                            .header("Range", "bytes=$start-$end")
-                            .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
-                            .build()
-                        httpClient.newCall(req).execute().use { res ->
-                            if (res.code != 206 && res.code != 200) {
-                                failed.set(true)
-                                return@use
-                            }
-                            val body = res.body ?: run {
-                                failed.set(true)
-                                return@use
-                            }
-                            body.byteStream().use { input ->
-                                RandomAccessFile(destPartFile, "rw").use { raf ->
-                                    raf.seek(start)
-                                    val buf = ByteArray(256 * 1024)
-                                    var r: Int
-                                    while (input.read(buf).also { r = it } != -1) {
-                                        if (failed.get()) break
-                                        raf.write(buf, 0, r)
-                                        val done = totalRead.addAndGet(r.toLong())
-                                        val pct = ((done * 100) / totalLength).toInt().coerceIn(0, 99)
-                                        onProgress(pct, "Turbo 6x... $pct%")
+                    var chunkOffset = start
+                    var attempts = 0
+                    var chunkDone = false
+                    while (!chunkDone && attempts < 2 && !failed.get()) {
+                        attempts++
+                        try {
+                            val req = Request.Builder()
+                                .url(mediaUrl)
+                                .header("User-Agent", userAgent)
+                                .header("Accept", "*/*")
+                                .header("Range", "bytes=$chunkOffset-$end")
+                                .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
+                                .build()
+                            httpClient.newCall(req).execute().use { res ->
+                                if (res.code != 206 && res.code != 200) {
+                                    if (attempts >= 2) failed.set(true)
+                                    return@use
+                                }
+                                val body = res.body ?: run {
+                                    if (attempts >= 2) failed.set(true)
+                                    return@use
+                                }
+                                body.byteStream().use { input ->
+                                    RandomAccessFile(destPartFile, "rw").use { raf ->
+                                        raf.seek(chunkOffset)
+                                        val buf = ByteArray(512 * 1024)
+                                        var r: Int
+                                        while (input.read(buf).also { r = it } != -1) {
+                                            if (failed.get()) break
+                                            raf.write(buf, 0, r)
+                                            chunkOffset += r.toLong()
+                                            val done = totalRead.addAndGet(r.toLong())
+                                            val pct = ((done * 100) / totalLength).toInt().coerceIn(0, 99)
+                                            onProgress(pct, "Turbo ${workers}x... $pct%")
+                                        }
                                     }
                                 }
+                                if (chunkOffset > end) chunkDone = true
                             }
+                        } catch (_: Exception) {
+                            if (attempts >= 2) failed.set(true)
                         }
-                    } catch (_: Exception) {
-                        failed.set(true)
                     }
+                    if (!chunkDone) failed.set(true)
                 }
             }
             futures.forEach { it.get() }
