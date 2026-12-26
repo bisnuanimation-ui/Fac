@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Deep obsidian to emerald backdrop -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="108"
+                android:endY="108"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#091015" android:offset="0.0" />
+                <item android:color="#0B1E18" android:offset="0.52" />
+                <item android:color="#071112" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Ambient radial emerald halo behind emblem -->
+    <path android:pathData="M54,54m-46,0a46,46 0,1 1,92 0a46,46 0,1 1,-92 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="48"
+                android:gradientRadius="46"
+                android:type="radial">
+                <item android:color="#4000E676" android:offset="0.0" />
+                <item android:color="#1A00C9A7" android:offset="0.55" />
+                <item android:color="#00000000" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle geometric energy arc (top right) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,30 C42,10 74,10 88,30"
+        android:strokeAlpha="0.22"
+        android:strokeColor="#00F06A"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.6" />
+
+    <!-- Subtle geometric energy arc (bottom left) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M20,78 C36,96 68,96 86,78"
+        android:strokeAlpha="0.18"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.6" />
+</vector>

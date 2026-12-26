@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft glow ring inside safe zone -->
+    <path android:pathData="M54,54m-29,0a29,29 0,1 1,58 0a29,29 0,1 1,-58 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="80"
+                android:endY="82"
+                android:startX="28"
+                android:startY="26"
+                android:type="linear">
+                <item android:color="#2E00F06A" android:offset="0.0" />
+                <item android:color="#2238BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Gradient prism ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,27 C69,27 81,39 81,54 C81,69 69,81 54,81 C39,81 27,69 27,54 C27,39 39,27 54,27 Z"
+        android:strokeWidth="2.8">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="78"
+                android:endY="80"
+                android:startX="30"
+                android:startY="28"
+                android:type="linear">
+                <item android:color="#00F06A" android:offset="0.0" />
+                <item android:color="#00D4B4" android:offset="0.55" />
+                <item android:color="#38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bold download arrow shaft + chevron -->
+    <path android:pathData="M54,35 C56.2,35 58,36.8 58,39 L58,52.5 L63.5,47.2 C65.1,45.6 67.6,45.7 69.1,47.3 C70.6,48.9 70.5,51.4 68.9,52.9 L56.8,64.4 C55.2,65.9 52.8,65.9 51.2,64.4 L39.1,52.9 C37.5,51.4 37.4,48.9 38.9,47.3 C40.4,45.7 42.9,45.6 44.5,47.2 L50,52.5 L50,39 C50,36.8 51.8,35 54,35 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="66"
+                android:startX="54"
+                android:startY="35"
+                android:type="linear">
+                <item android:color="#FFFFFF" android:offset="0.0" />
+                <item android:color="#C6FFE0" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- High-speed base bar -->
+    <path android:pathData="M40.5,69 L67.5,69 C69.4,69 71,70.6 71,72.5 C71,74.4 69.4,76 67.5,76 L40.5,76 C38.6,76 37,74.4 37,72.5 C37,70.6 38.6,69 40.5,69 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="71"
+                android:endY="72.5"
+                android:startX="37"
+                android:startY="72.5"
+                android:type="linear">
+                <item android:color="#00F06A" android:offset="0.0" />
+                <item android:color="#38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

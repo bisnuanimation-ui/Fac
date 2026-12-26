@@ -190,6 +190,68 @@ object VideoDownloadEngine {
         onProgress: (percent: Int, message: String) -> Unit
     ): String = executeDownloadWithUri(context, spec, onProgress).displayName
 
+    private val ALLOWED_VIDEO_EXTENSIONS = setOf(
+        "mp4", "mkv", "webm", "mov", "m4v", "3gp", "avi", "ts", "flv"
+    )
+    private val ALLOWED_AUDIO_EXTENSIONS = setOf(
+        "mp3", "m4a", "webm", "opus", "ogg", "wav", "flac", "aac"
+    )
+    private val BLOCKED_EXTENSIONS = setOf(
+        "txt", "part", "aria2", "ytdl", "json", "html", "htm", "xml",
+        "vtt", "srt", "ass", "info", "temp", "tmp", "log", "cookie"
+    )
+
+    private fun isValidMediaOutputFile(file: File, isAudio: Boolean): Boolean {
+        if (!file.isFile || file.length() <= 8192L) return false
+        val nameLower = file.name.lowercase()
+        if (nameLower.startsWith("yt_cookies") ||
+            nameLower.contains("session_work") ||
+            nameLower.contains("cookies_work")
+        ) {
+            return false
+        }
+        val ext = file.extension.lowercase()
+        if (ext.isBlank() || ext in BLOCKED_EXTENSIONS) return false
+        val allowed = if (isAudio) ALLOWED_AUDIO_EXTENSIONS else ALLOWED_VIDEO_EXTENSIONS
+        if (ext !in allowed) return false
+
+        // Sniff first bytes to reject disguised text/cookie/HTML/JSON error files
+        return try {
+            val head = ByteArray(64)
+            val read = FileInputStream(file).use { it.read(head) }
+            if (read <= 0) return false
+            val prefix = String(head, 0, read, Charsets.UTF_8).trimStart().lowercase()
+            if (prefix.startsWith("# netscape") ||
+                prefix.startsWith("<!doctype") ||
+                prefix.startsWith("<html") ||
+                prefix.startsWith("error:") ||
+                prefix.startsWith("{\"error")
+            ) {
+                false
+            } else {
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun mimeTypeForMedia(ext: String, isAudio: Boolean): String = when (ext.lowercase()) {
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "opus" -> "audio/opus"
+        "ogg" -> "audio/ogg"
+        "wav" -> "audio/wav"
+        "flac" -> "audio/flac"
+        "aac" -> "audio/aac"
+        "mkv" -> "video/x-matroska"
+        "mov" -> "video/quicktime"
+        "3gp" -> "video/3gpp"
+        "avi" -> "video/x-msvideo"
+        "webm" -> if (isAudio) "audio/webm" else "video/webm"
+        else -> if (isAudio) "audio/mp4" else "video/mp4"
+    }
+
     fun executeDownloadWithUri(
         context: Context,
         spec: DownloadRequestSpec,
@@ -202,10 +264,22 @@ object VideoDownloadEngine {
             spec.ext
         )
         val tempDir = getJobDirectory(context, jobKey)
+        var ytCookiesFile: File? = null
         var completedSuccessfully = false
         var keepPartialForResume = false
 
         try {
+            // Remove any leftover cookie/text artifacts from older app versions inside resumable_jobs
+            try {
+                tempDir.listFiles()?.forEach { f ->
+                    val n = f.name.lowercase()
+                    if (f.isFile && (n.endsWith(".txt") || n.contains("yt_cookies"))) {
+                        f.delete()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
             if (!isNetworkConnected(context)) {
                 keepPartialForResume = true
                 throw IOException("Offline: Waiting for internet connection to resume.")
@@ -244,7 +318,7 @@ object VideoDownloadEngine {
             val lowerUrl = resolvedUrl.lowercase()
             val isFb = lowerUrl.contains("facebook.com") || lowerUrl.contains("fb.watch")
             val isYt = VideoFormatFetcher.isYouTubeUrl(resolvedUrl)
-            val ytCookiesFile = if (isYt) YouTubeCookieStore.createWorkingCookieCopy(context, tempDir) else null
+            ytCookiesFile = if (isYt) YouTubeCookieStore.createWorkingCookieCopy(context, jobKey) else null
 
             // 1. Primary: embedded yt-dlp 0.18.1 engine (with QuickJS JS runtime) on device IP with --continue
             val qjsPath = try {
@@ -515,17 +589,23 @@ object VideoDownloadEngine {
                 }
             }
 
-            val finalTemp = downloadedFile
+            val finalTemp = downloadedFile?.takeIf { isValidMediaOutputFile(it, spec.isAudio) }
             if (finalTemp == null) {
                 val isOnlineNow = isNetworkConnected(context)
-                val hasPartialData = tempDir.listFiles()?.any { it.isFile && it.length() > 8192L } == true
+                val hasPartialData = tempDir.listFiles()?.any {
+                    it.isFile &&
+                        it.length() > 8192L &&
+                        !it.name.endsWith(".txt", ignoreCase = true) &&
+                        !it.name.lowercase().contains("cookie") &&
+                        (it.name.endsWith(".part", ignoreCase = true) || isValidMediaOutputFile(it, spec.isAudio))
+                } == true
                 if (!isOnlineNow || hasPartialData) {
                     keepPartialForResume = true
                 }
                 throw IllegalStateException(formatFriendlyError(lastError, isOnlineNow))
             }
 
-            val ext = finalTemp.extension.ifBlank { if (spec.isAudio) spec.ext else "mp4" }
+            val ext = finalTemp.extension.lowercase().ifBlank { if (spec.isAudio) spec.ext else "mp4" }
             var savedToSd = false
             val savedResult = if (DownloadPrefs.isSdCardReady(context)) {
                 val sdSaved = saveToSdCardTree(context, finalTemp, spec.isAudio, ext)
@@ -544,6 +624,7 @@ object VideoDownloadEngine {
             onProgress(100, savedLabel)
             return savedResult
         } finally {
+            YouTubeCookieStore.cleanupWorkingCookieCopy(ytCookiesFile)
             // ONLY wipe temporary files when completed or when no partial/network resume state exists
             if (completedSuccessfully || (!keepPartialForResume && isNetworkConnected(context))) {
                 tempDir.deleteRecursively()
@@ -583,6 +664,10 @@ object VideoDownloadEngine {
                 addOption("--no-playlist")
                 addOption("--no-mtime")
                 addOption("--no-warnings")
+                addOption("--no-write-info-json")
+                addOption("--no-write-description")
+                addOption("--no-write-comments")
+                addOption("--no-write-thumbnail")
                 addOption("--no-check-certificates")
                 addOption("--geo-bypass")
                 // Resume any previously half-downloaded fragments or .part files automatically
@@ -646,15 +731,9 @@ object VideoDownloadEngine {
                 onProgress(pct, "Fast downloading... $pct%")
             }
 
-            // Ignore incomplete .part / .aria2 control files when looking for completed output
+            // Strictly select only genuine completed video/audio files — never cookies, .txt, .part, or metadata
             val file = tempDir.listFiles()
-                ?.filter {
-                    it.isFile &&
-                        it.length() > 1024 &&
-                        !it.name.endsWith(".part", ignoreCase = true) &&
-                        !it.name.endsWith(".aria2", ignoreCase = true) &&
-                        !it.name.endsWith(".ytdl", ignoreCase = true)
-                }
+                ?.filter { isValidMediaOutputFile(it, spec.isAudio) }
                 ?.maxByOrNull { it.lastModified() }
 
             AttemptResult(file = file, errorSummary = if (file == null) "Output file missing." else null)
@@ -1092,6 +1171,7 @@ object VideoDownloadEngine {
         isAudio: Boolean,
         ext: String
     ): SavedMediaResult? {
+        if (!isValidMediaOutputFile(sourceFile, isAudio)) return null
         val treeUriStr = DownloadPrefs.getSdCardTreeUri(context) ?: return null
         val treeUri = try { Uri.parse(treeUriStr) } catch (_: Exception) { return null }
         val cleanBase = sourceFile.nameWithoutExtension
@@ -1101,12 +1181,7 @@ object VideoDownloadEngine {
             .take(80)
             .ifBlank { "local_downloader_${System.currentTimeMillis()}" }
         val finalDisplayName = "$cleanBase.$ext"
-        val mimeType = when (ext.lowercase()) {
-            "mp3" -> "audio/mpeg"
-            "m4a" -> "audio/mp4"
-            "webm" -> if (isAudio) "audio/webm" else "video/webm"
-            else -> "video/mp4"
-        }
+        val mimeType = mimeTypeForMedia(ext, isAudio)
         return try {
             val resolver = context.contentResolver
             val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
@@ -1184,18 +1259,14 @@ object VideoDownloadEngine {
         isAudio: Boolean,
         ext: String
     ): SavedMediaResult? {
+        if (!isValidMediaOutputFile(sourceFile, isAudio)) return null
         val cleanName = sourceFile.nameWithoutExtension
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
             .take(80)
             .ifBlank { "local_downloader_${System.currentTimeMillis()}" }
         val finalDisplayName = "$cleanName.$ext"
 
-        val mimeType = when (ext.lowercase()) {
-            "mp3" -> "audio/mpeg"
-            "m4a" -> "audio/mp4"
-            "webm" -> if (isAudio) "audio/webm" else "video/webm"
-            else -> "video/mp4"
-        }
+        val mimeType = mimeTypeForMedia(ext, isAudio)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val collection = if (isAudio) {

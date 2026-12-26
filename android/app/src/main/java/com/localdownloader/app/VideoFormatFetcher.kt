@@ -174,8 +174,15 @@ object VideoFormatFetcher {
 
         val isYt = isYouTubeUrl(resolvedUrl)
         val ytCookiesTempCopy = if (isYt) {
-            YouTubeCookieStore.createWorkingCookieCopy(context, java.io.File(context.cacheDir, "yt_info_tmp"))
+            YouTubeCookieStore.createWorkingCookieCopy(context, "info_${System.currentTimeMillis()}")
         } else {
+            null
+        }
+        val qjsPath = try {
+            java.io.File(context.applicationInfo.nativeLibraryDir, "libqjs.so")
+                .takeIf { it.exists() && it.canExecute() }
+                ?.absolutePath
+        } catch (_: Exception) {
             null
         }
 
@@ -187,6 +194,9 @@ object VideoFormatFetcher {
                 addOption("--geo-bypass")
                 addOption("--socket-timeout", "15")
                 if (isYt) {
+                    if (!qjsPath.isNullOrBlank()) {
+                        addOption("--js-runtimes", "quickjs:$qjsPath")
+                    }
                     // Use modern client defaults so YouTube serves playable formats without forcing deprecated android_vr
                     if (ytCookiesTempCopy != null && ytCookiesTempCopy.exists()) {
                         addOption("--cookies", ytCookiesTempCopy.absolutePath)
@@ -285,12 +295,7 @@ object VideoFormatFetcher {
                 if (!fastTitle.isNullOrBlank()) meta.copy(title = fastTitle) else meta
             }
         } finally {
-            try {
-                if (ytCookiesTempCopy != null && ytCookiesTempCopy.parentFile?.name == "yt_info_tmp") {
-                    ytCookiesTempCopy.delete()
-                }
-            } catch (_: Exception) {
-            }
+            YouTubeCookieStore.cleanupWorkingCookieCopy(ytCookiesTempCopy)
         }
     }
 

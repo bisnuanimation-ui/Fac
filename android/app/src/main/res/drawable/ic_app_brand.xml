@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Rounded obsidian-emerald badge -->
+    <path android:pathData="M11,0 L37,0 C43.1,0 48,4.9 48,11 L48,37 C48,43.1 43.1,48 37,48 L11,48 C4.9,48 0,43.1 0,37 L0,11 C0,4.9 4.9,0 11,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="48"
+                android:endY="48"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#0C1718" android:offset="0.0" />
+                <item android:color="#0E281D" android:offset="0.55" />
+                <item android:color="#091316" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft center glow -->
+    <path android:pathData="M24,24m-18,0a18,18 0,1 1,36 0a18,18 0,1 1,-36 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="24"
+                android:centerY="21"
+                android:gradientRadius="18"
+                android:type="radial">
+                <item android:color="#4D00F06A" android:offset="0.0" />
+                <item android:color="#0000D4B4" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Gradient circular rim -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,9 C32.3,9 39,15.7 39,24 C39,32.3 32.3,39 24,39 C15.7,39 9,32.3 9,24 C9,15.7 15.7,9 24,9 Z"
+        android:strokeWidth="1.8">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="37"
+                android:endY="37"
+                android:startX="11"
+                android:startY="11"
+                android:type="linear">
+                <item android:color="#00F06A" android:offset="0.0" />
+                <item android:color="#00D4B4" android:offset="0.5" />
+                <item android:color="#38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp download arrow -->
+    <path android:pathData="M24,13.5 C25.2,13.5 26.2,14.5 26.2,15.7 L26.2,23.2 L29.2,20.3 C30.1,19.4 31.5,19.5 32.3,20.4 C33.1,21.3 33.1,22.7 32.2,23.5 L25.5,29.8 C24.7,30.6 23.3,30.6 22.5,29.8 L15.8,23.5 C14.9,22.7 14.9,21.3 15.7,20.4 C16.5,19.5 17.9,19.4 18.8,20.3 L21.8,23.2 L21.8,15.7 C21.8,14.5 22.8,13.5 24,13.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="24"
+                android:endY="30"
+                android:startX="24"
+                android:startY="13.5"
+                android:type="linear">
+                <item android:color="#FFFFFF" android:offset="0.0" />
+                <item android:color="#C6FFE0" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Speed tray bar -->
+    <path android:pathData="M16.5,32 L31.5,32 C32.6,32 33.5,32.9 33.5,34 C33.5,35.1 32.6,36 31.5,36 L16.5,36 C15.4,36 14.5,35.1 14.5,34 C14.5,32.9 15.4,32 16.5,32 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="33.5"
+                android:endY="34"
+                android:startX="14.5"
+                android:startY="34"
+                android:type="linear">
+                <item android:color="#00F06A" android:offset="0.0" />
+                <item android:color="#38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

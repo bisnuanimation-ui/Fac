@@ -33,7 +33,8 @@
         <LinearLayout
             android:id="@+id/topHeader"
             android:layout_width="match_parent"
-            android:layout_height="52dp"
+            android:layout_height="56dp"
+            android:background="@drawable/bg_header_gradient"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="16dp">
@@ -48,12 +49,12 @@
                 android:orientation="horizontal">
 
                 <com.google.android.material.card.MaterialCardView
-                    android:layout_width="30dp"
-                    android:layout_height="30dp"
-                    app:cardBackgroundColor="#000000"
-                    app:cardCornerRadius="8dp"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    app:cardBackgroundColor="#091015"
+                    app:cardCornerRadius="10dp"
                     app:cardElevation="0dp"
-                    app:strokeColor="@color/border_subtle"
+                    app:strokeColor="#4D00E676"
                     app:strokeWidth="1dp">
 
                     <ImageView
@@ -61,8 +62,8 @@
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
                         android:contentDescription="App Logo"
-                        android:scaleType="centerCrop"
-                        android:src="@drawable/app_logo" />
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_app_brand" />
                 </com.google.android.material.card.MaterialCardView>
 
                 <TextView
@@ -133,20 +134,21 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="16dp"
+            android:layout_marginTop="6dp"
             android:layout_marginBottom="8dp"
             android:visibility="gone"
-            app:cardBackgroundColor="@color/bg_surface"
-            app:cardCornerRadius="12dp"
+            app:cardBackgroundColor="#121A1B"
+            app:cardCornerRadius="14dp"
             app:cardElevation="0dp"
-            app:strokeColor="@color/border_subtle"
+            app:strokeColor="#4000E676"
             app:strokeWidth="1dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="8dp">
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="10dp">
 
                 <TextView
                     android:id="@+id/tvActiveDownloads"
@@ -163,10 +165,10 @@
                     android:id="@+id/progressActiveDownload"
                     style="?android:attr/progressBarStyleHorizontal"
                     android:layout_width="match_parent"
-                    android:layout_height="4dp"
-                    android:layout_marginTop="5dp"
+                    android:layout_height="6dp"
+                    android:layout_marginTop="7dp"
                     android:max="100"
-                    android:progressTint="@color/accent_green" />
+                    android:progressDrawable="@drawable/progress_turbo" />
 
                 <LinearLayout
                     android:id="@+id/layoutPendingResumeActions"
@@ -1134,20 +1136,20 @@
                                 android:orientation="horizontal">
 
                                 <com.google.android.material.card.MaterialCardView
-                                    android:layout_width="46dp"
-                                    android:layout_height="46dp"
-                                    app:cardBackgroundColor="#000000"
-                                    app:cardCornerRadius="12dp"
+                                    android:layout_width="48dp"
+                                    android:layout_height="48dp"
+                                    app:cardBackgroundColor="#091015"
+                                    app:cardCornerRadius="14dp"
                                     app:cardElevation="0dp"
-                                    app:strokeColor="@color/border_subtle"
+                                    app:strokeColor="#4D00E676"
                                     app:strokeWidth="1dp">
 
                                     <ImageView
                                         android:layout_width="match_parent"
                                         android:layout_height="match_parent"
                                         android:contentDescription="Profile"
-                                        android:scaleType="centerCrop"
-                                        android:src="@drawable/app_logo" />
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_app_brand" />
                                 </com.google.android.material.card.MaterialCardView>
 
                                 <LinearLayout
@@ -2742,13 +2744,13 @@
 
                     <ImageView
                         android:id="@+id/ivSignupLogo"
-                        android:layout_width="44dp"
-                        android:layout_height="44dp"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
                         android:clickable="true"
                         android:contentDescription="Logo"
                         android:focusable="true"
-                        android:scaleType="centerCrop"
-                        android:src="@drawable/app_logo" />
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_app_brand" />
 
                     <LinearLayout
                         android:layout_width="0dp"

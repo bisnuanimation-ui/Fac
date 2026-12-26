@@ -32,19 +32,37 @@ object YouTubeCookieStore {
     }
 
     /**
-     * Copies saved YouTube cookies to a disposable temp file before passing to yt-dlp,
-     * because yt-dlp writes back to --cookies on exit and can corrupt or clear login tokens
-     * if YouTube responds with HTTP 429 or a bot-check page.
+     * Copies saved YouTube cookies to an isolated temp file inside cacheDir/yt_cookies_tmp
+     * (never inside a download job's media folder) before passing to yt-dlp, because yt-dlp
+     * writes back to --cookies on exit and can corrupt or clear login tokens on 429/bot checks.
      */
-    fun createWorkingCookieCopy(context: Context, destDir: File): File? {
+    fun createWorkingCookieCopy(context: Context, scopeKey: String): File? {
         val src = getCookiesFileIfValid(context) ?: return null
         return try {
-            destDir.mkdirs()
-            val copy = File(destDir, "yt_cookies_work.txt")
+            val safeScope = scopeKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32)
+                .ifBlank { "default" }
+            val isolatedDir = File(context.applicationContext.cacheDir, "yt_cookies_tmp/$safeScope")
+            isolatedDir.mkdirs()
+            val copy = File(isolatedDir, "session_work.txt")
             src.copyTo(copy, overwrite = true)
             copy
         } catch (_: Exception) {
-            src
+            null
+        }
+    }
+
+    fun createWorkingCookieCopy(context: Context, destDir: File): File? =
+        createWorkingCookieCopy(context, destDir.name)
+
+    fun cleanupWorkingCookieCopy(file: File?) {
+        if (file == null) return
+        try {
+            val parent = file.parentFile
+            file.delete()
+            if (parent != null && parent.parentFile?.name == "yt_cookies_tmp") {
+                parent.deleteRecursively()
+            }
+        } catch (_: Exception) {
         }
     }
 
