@@ -190,9 +190,37 @@ const THEME_STORAGE_KEY = 'local_downloader_theme_v1';
 const CUSTOM_THEME_PHOTO_KEY = 'local_downloader_custom_theme_photo_v1';
 const VAULT_PIN_KEY = 'local_downloader_vault_pin_v1';
 const STORAGE_MODE_KEY = 'local_downloader_storage_mode_v1';
+const SD_FOLDER_LABEL_KEY = 'local_downloader_sd_folder_v1';
+const SD_SUBFOLDER_KEY = 'local_downloader_sd_subfolder_v1';
 const RECENT_IDS_KEY = 'local_downloader_recent_ids_v1';
 const FAVORITES_KEY = 'local_downloader_favorites_v1';
 const RESUME_POS_KEY = 'local_downloader_resume_v1';
+
+interface WebFsWritable {
+  write: (data: Blob | ArrayBuffer | string) => Promise<void>;
+  close: () => Promise<void>;
+}
+interface WebFsFileHandle {
+  createWritable: () => Promise<WebFsWritable>;
+}
+interface WebFsDirectoryHandle {
+  name: string;
+  getDirectoryHandle: (name: string, options?: {create?: boolean}) => Promise<WebFsDirectoryHandle>;
+  getFileHandle: (name: string, options?: {create?: boolean}) => Promise<WebFsFileHandle>;
+}
+type WindowWithDirPicker = Window & {
+  showDirectoryPicker?: (options?: {mode?: 'read' | 'readwrite'}) => Promise<WebFsDirectoryHandle>;
+};
+
+function sanitizeSdFolderName(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^\.+|\.+$/g, '')
+    .trim();
+  return cleaned.slice(0, 64);
+}
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const EQ_PRESETS = ['Normal', 'Bass Boost', 'Pop', 'Rock', 'Vocal'] as const;
 
@@ -472,6 +500,21 @@ export default function App() {
       return window.localStorage.getItem(STORAGE_MODE_KEY) === 'sd_card' ? 'sd_card' : 'phone';
     } catch {
       return 'phone';
+    }
+  });
+  const [sdDirHandle, setSdDirHandle] = useState<WebFsDirectoryHandle | null>(null);
+  const [sdFolderName, setSdFolderName] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(SD_FOLDER_LABEL_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [sdSubfolderName, setSdSubfolderName] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(SD_SUBFOLDER_KEY) || '';
+    } catch {
+      return '';
     }
   });
   const [downloadFetching, setDownloadFetching] = useState(false);
@@ -1264,6 +1307,77 @@ export default function App() {
     }
   }
 
+  const getActiveSdTargetHandle = useCallback(async (): Promise<WebFsDirectoryHandle | null> => {
+    if (!sdDirHandle) return null;
+    const cleanSub = sanitizeSdFolderName(sdSubfolderName);
+    if (!cleanSub) return sdDirHandle;
+    try {
+      return await sdDirHandle.getDirectoryHandle(cleanSub, {create: true});
+    } catch {
+      return sdDirHandle;
+    }
+  }, [sdDirHandle, sdSubfolderName]);
+
+  const handlePickSdDirectory = useCallback(async () => {
+    const picker = (window as WindowWithDirPicker).showDirectoryPicker;
+    if (typeof picker !== 'function') {
+      setStorageMode('sd_card');
+      try {
+        window.localStorage.setItem(STORAGE_MODE_KEY, 'sd_card');
+      } catch {
+        // Ignore storage quota errors
+      }
+      showToast('Direct SD Card picker works in the Android APK or desktop Chrome/Edge.');
+      return;
+    }
+    try {
+      const handle = await picker({mode: 'readwrite'});
+      setSdDirHandle(handle);
+      setSdFolderName(handle.name);
+      setSdSubfolderName('');
+      setStorageMode('sd_card');
+      try {
+        window.localStorage.setItem(STORAGE_MODE_KEY, 'sd_card');
+        window.localStorage.setItem(SD_FOLDER_LABEL_KEY, handle.name);
+        window.localStorage.removeItem(SD_SUBFOLDER_KEY);
+      } catch {
+        // Ignore storage quota errors
+      }
+      showToast(`SD Card active (${handle.name}) — videos & audio save straight here.`);
+    } catch (err) {
+      if ((err as {name?: string})?.name !== 'AbortError') {
+        showToast('Could not access that folder. Try choosing a folder inside your SD Card.');
+      }
+    }
+  }, [showToast]);
+
+  const handleSelectPhoneStorage = useCallback(() => {
+    setStorageMode('phone');
+    try {
+      window.localStorage.setItem(STORAGE_MODE_KEY, 'phone');
+    } catch {
+      // Ignore storage quota errors
+    }
+    showToast('Phone storage active — videos & audio save to phone.');
+  }, [showToast]);
+
+  const handleSelectSdStorage = useCallback(() => {
+    if (sdDirHandle) {
+      setStorageMode('sd_card');
+      try {
+        window.localStorage.setItem(STORAGE_MODE_KEY, 'sd_card');
+      } catch {
+        // Ignore storage quota errors
+      }
+      const label = sdSubfolderName
+        ? `${sdFolderName || sdDirHandle.name}/${sdSubfolderName}`
+        : sdFolderName || sdDirHandle.name;
+      showToast(`SD Card active (${label}) — videos & audio save straight here.`);
+    } else {
+      void handlePickSdDirectory();
+    }
+  }, [handlePickSdDirectory, sdDirHandle, sdFolderName, sdSubfolderName, showToast]);
+
   const executeActualDownload = useCallback(
     (
       opt: {url: string; format: string; label: string; audioUrl?: string},
@@ -1282,15 +1396,49 @@ export default function App() {
       if (opt.audioUrl && kind === 'video') {
         params.set('audioUrl', opt.audioUrl);
       }
+      const ext = kind === 'audio' ? 'mp3' : 'mp4';
+      const safeFileName = `${downloadProcessResult.title.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 90) || 'video'}.${ext}`;
+      const apiUrl = `/api/download?${params.toString()}`;
+
+      if (storageMode === 'sd_card' && sdDirHandle) {
+        const label = sdSubfolderName
+          ? `${sdFolderName || sdDirHandle.name}/${sdSubfolderName}`
+          : sdFolderName || sdDirHandle.name;
+        showToast(`Saving directly to ${label}...`);
+        void (async () => {
+          try {
+            const resp = await fetch(apiUrl);
+            if (!resp.ok) throw new Error('Download failed');
+            const blob = await resp.blob();
+            const target = await getActiveSdTargetHandle();
+            if (!target) throw new Error('No folder handle');
+            const fh = await target.getFileHandle(safeFileName, {create: true});
+            const writable = await fh.createWritable();
+            await writable.write(blob);
+            await writable.close();
+            showToast(`Saved directly to ${label}`);
+          } catch {
+            const anchor = document.createElement('a');
+            anchor.href = apiUrl;
+            anchor.download = safeFileName;
+            document.body.appendChild(anchor);
+            anchor.click();
+            document.body.removeChild(anchor);
+            showToast('Direct folder write failed; saved via browser download instead.');
+          }
+        })();
+        return;
+      }
+
       const anchor = document.createElement('a');
-      anchor.href = `/api/download?${params.toString()}`;
-      anchor.download = `${downloadProcessResult.title}.${kind === 'audio' ? 'mp3' : 'mp4'}`;
+      anchor.href = apiUrl;
+      anchor.download = safeFileName;
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);
       showToast(`Starting ${kind === 'audio' ? 'MP3 Audio' : opt.label} download...`);
     },
-    [downloadProcessResult, showToast],
+    [downloadProcessResult, getActiveSdTargetHandle, sdDirHandle, sdFolderName, sdSubfolderName, showToast, storageMode],
   );
 
   function handleTriggerDownloadOption(
@@ -2753,12 +2901,11 @@ export default function App() {
       {bottomTab === 'download' && (
         <main className="w-full max-w-[960px] mx-auto px-4 pt-2 flex flex-col gap-3.5 flex-1">
           <div
-            style={{backgroundColor: theme.surface, borderColor: theme.border}}
-            className="rounded-2xl border p-4 sm:p-5"
+            className={`${theme.isLight ? 'glass-card-surface-light text-slate-900' : 'glass-card-surface text-white'} rounded-3xl p-4 sm:p-5`}
           >
             <div className="flex items-center gap-2.5 mb-1">
               <Download style={{color: theme.accent}} className="w-5 h-5" />
-              <h2 className="text-[17px] font-bold">Download Video &amp; Audio</h2>
+              <h2 className="text-[17px] font-bold tracking-tight">Download Video &amp; Audio</h2>
             </div>
             <p style={{color: theme.muted}} className="text-[12px]">
               Paste any video link below to fetch HD MP4 video or MP3 audio formats.
@@ -2781,7 +2928,7 @@ export default function App() {
                     }
                   }}
                   placeholder="Paste video link (https://...)"
-                  className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-black/25 border border-white/15 text-[13px] focus:outline-none"
+                  className={`${theme.isLight ? 'glass-input-light text-slate-900' : 'glass-input text-white'} w-full min-h-[46px] pl-10 pr-4 rounded-2xl text-[13px] focus:outline-none`}
                 />
               </div>
 
@@ -2789,8 +2936,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handlePasteClipboardUrl()}
-                  style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
-                  className="min-h-[42px] px-3.5 rounded-xl border text-[13px] font-medium flex items-center gap-1.5 cursor-pointer"
+                  className={`${theme.isLight ? 'glass-btn-light text-slate-900' : 'glass-btn text-white'} min-h-[42px] px-3.5 rounded-2xl text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer`}
                 >
                   <Clipboard className="w-4 h-4" /> Paste
                 </button>
@@ -2802,8 +2948,7 @@ export default function App() {
                       setDownloadProcessResult(null);
                       setDownloadFetchError(null);
                     }}
-                    style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
-                    className="min-h-[42px] px-3 rounded-xl border text-[13px] cursor-pointer"
+                    className={`${theme.isLight ? 'glass-btn-light text-slate-900' : 'glass-btn text-white'} min-h-[42px] px-3.5 rounded-2xl text-[13px] font-medium cursor-pointer`}
                   >
                     Clear
                   </button>
@@ -2813,7 +2958,7 @@ export default function App() {
                   disabled={downloadFetching}
                   onClick={() => void handleFetchDownloadUrl()}
                   style={{backgroundColor: theme.accent, color: theme.accentText}}
-                  className="flex-1 min-h-[42px] px-4 rounded-xl text-[13px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  className="flex-1 min-h-[42px] px-4 rounded-2xl text-[13px] font-bold shadow-lg flex items-center justify-center gap-2 cursor-pointer"
                 >
                   {downloadFetching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
                   {downloadFetching ? 'Checking Link...' : 'Get Video'}
@@ -2821,38 +2966,44 @@ export default function App() {
               </div>
 
               <div
-                style={{backgroundColor: theme.surfaceAlt, borderColor: theme.border}}
-                className="rounded-xl border px-3 py-2 flex items-center justify-between gap-2"
+                className={`${theme.isLight ? 'glass-pill-light' : 'glass-pill'} rounded-2xl p-1.5 flex items-center gap-1.5`}
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <HardDrive style={{color: theme.accent}} className="w-4 h-4 shrink-0" />
-                  <span className="text-[12px] font-medium truncate">
-                    Saving to:{' '}
-                    <strong>{storageMode === 'sd_card' ? 'SD Card (Direct)' : 'Phone Storage'}</strong>
-                  </span>
-                </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    const next = storageMode === 'sd_card' ? 'phone' : 'sd_card';
-                    setStorageMode(next);
-                    try {
-                      window.localStorage.setItem(STORAGE_MODE_KEY, next);
-                    } catch {
-                      // Ignore storage quota errors
-                    }
-                    showToast(
-                      next === 'sd_card'
-                        ? 'SD Card direct mode selected (pick your SD Card folder in the Android app).'
-                        : 'Download location set to Phone Storage.',
-                    );
-                  }}
-                  style={{color: theme.accent}}
-                  className="text-[12px] font-bold shrink-0 cursor-pointer"
+                  onClick={handleSelectPhoneStorage}
+                  style={
+                    storageMode === 'phone'
+                      ? {backgroundColor: theme.accent, color: theme.accentText}
+                      : {color: theme.muted}
+                  }
+                  className="flex-1 min-h-[40px] rounded-xl text-[13px] font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer"
                 >
-                  {storageMode === 'sd_card' ? 'Use Phone' : 'Use SD Card'}
+                  <Phone className="w-4 h-4 shrink-0" />
+                  <span>Phone</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSelectSdStorage}
+                  style={
+                    storageMode === 'sd_card'
+                      ? {backgroundColor: theme.accent, color: theme.accentText}
+                      : {color: theme.muted}
+                  }
+                  className="flex-1 min-h-[40px] rounded-xl text-[13px] font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer"
+                >
+                  <HardDrive className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    {storageMode === 'sd_card' && sdFolderName
+                      ? `SD Card (${sdFolderName})`
+                      : 'SD Card'}
+                  </span>
                 </button>
               </div>
+              <p style={{color: theme.muted}} className="text-[11px] px-1">
+                {storageMode === 'sd_card'
+                  ? 'Videos and audio save directly to your SD Card.'
+                  : 'Videos and audio save directly to Phone storage.'}
+              </p>
             </div>
 
             {downloadFetchError && (
@@ -3311,29 +3462,27 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                const next = storageMode === 'sd_card' ? 'phone' : 'sd_card';
-                setStorageMode(next);
-                try {
-                  window.localStorage.setItem(STORAGE_MODE_KEY, next);
-                } catch {
-                  // Ignore storage quota errors
+                if (storageMode === 'sd_card') {
+                  handleSelectPhoneStorage();
+                } else {
+                  handleSelectSdStorage();
                 }
-                showToast(
-                  next === 'sd_card'
-                    ? 'Storage set to SD Card Direct (choose your SD Card folder inside Android APK).'
-                    : 'Storage set to Phone Storage.',
-                );
               }}
               className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
             >
               <div className="flex items-center gap-3 min-w-0">
                 <HardDrive style={{color: theme.accent}} className="w-4 h-4 shrink-0" />
                 <span className="text-[14px] font-medium truncate">
-                  Storage &amp; SD Card ({storageMode === 'sd_card' ? 'SD Card Direct' : 'Phone Storage'})
+                  Save to:{' '}
+                  {storageMode === 'sd_card'
+                    ? sdFolderName
+                      ? `SD Card (${sdFolderName})`
+                      : 'SD Card'
+                    : 'Phone'}
                 </span>
               </div>
               <span style={{color: theme.accent}} className="text-[11px] font-bold shrink-0">
-                Switch
+                {storageMode === 'sd_card' ? 'Switch to Phone' : 'Switch to SD Card'}
               </span>
             </button>
 

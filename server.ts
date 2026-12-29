@@ -1155,13 +1155,15 @@ async function startServer() {
           outExt === 'mp3' ? 'audio/mpeg' : outExt === 'm4a' ? 'audio/mp4' : 'video/mp4';
         const outputPath = path.join(tempDir, `out-${crypto.randomUUID()}.${outExt}`);
 
-        const ffmpegArgs: string[] = ['-y', '-loglevel', 'error'];
+        const ffmpegArgs: string[] = ['-y', '-loglevel', 'error', '-threads', '0'];
+        ffmpegArgs.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3');
         if (safeReferer) {
           ffmpegArgs.push('-headers', `Referer: ${safeReferer}\r\n`);
         }
         ffmpegArgs.push('-i', safeVideoUrl.toString());
 
         if (safeAudioUrl) {
+          ffmpegArgs.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3');
           if (safeReferer) {
             ffmpegArgs.push('-headers', `Referer: ${safeReferer}\r\n`);
           }
@@ -1199,20 +1201,42 @@ async function startServer() {
 
         await new Promise<void>((resolve, reject) => {
           const proc = spawn('ffmpeg', ffmpegArgs, {stdio: 'ignore'});
+          let settled = false;
+
+          const killOnDisconnect = () => {
+            if (!settled && !res.writableEnded) {
+              settled = true;
+              proc.kill('SIGKILL');
+              reject(new Error('CLIENT_ABORT'));
+            }
+          };
+          res.once('close', killOnDisconnect);
 
           const timer = setTimeout(() => {
-            proc.kill('SIGKILL');
-            reject(new Error('TIMEOUT'));
+            if (!settled) {
+              settled = true;
+              res.off('close', killOnDisconnect);
+              proc.kill('SIGKILL');
+              reject(new Error('TIMEOUT'));
+            }
           }, 120_000);
 
           proc.on('error', (err) => {
             clearTimeout(timer);
-            reject(err);
+            res.off('close', killOnDisconnect);
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
           });
           proc.on('close', (code) => {
             clearTimeout(timer);
-            if (code === 0) resolve();
-            else reject(new Error('MUX_FAILED'));
+            res.off('close', killOnDisconnect);
+            if (!settled) {
+              settled = true;
+              if (code === 0) resolve();
+              else reject(new Error('MUX_FAILED'));
+            }
           });
         });
 
@@ -1373,7 +1397,9 @@ async function startServer() {
       const encodedFilename = encodeURIComponent(fullSafeName);
       const contentLength = response.headers.get('content-length');
 
+      req.socket?.setNoDelay(true);
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', mimeType);
       res.setHeader(
         'Content-Disposition',
@@ -1395,7 +1421,8 @@ async function startServer() {
         const {done, value} = await reader.read();
         if (done) break;
         if (value && !res.writableEnded) {
-          const canContinue = res.write(Buffer.from(value));
+          const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+          const canContinue = res.write(chunk);
           if (!canContinue) {
             await new Promise<void>((resolve) => res.once('drain', resolve));
           }

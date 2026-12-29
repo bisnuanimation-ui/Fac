@@ -2,10 +2,27 @@
     <style name="Theme.LocalDownloader" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/accent_green</item>
         <item name="colorOnPrimary">@color/accent_text</item>
+        <item name="colorSurface">@color/bg_surface</item>
+        <item name="colorOnSurface">@color/ink_primary</item>
         <item name="android:windowBackground">@color/bg_canvas</item>
         <item name="android:statusBarColor">@color/bg_canvas</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:navigationBarColor">@color/bg_surface</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="fontFamily">sans-serif</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.LocalDownloader.GlassDialog</item>
+    </style>
+
+    <style name="ThemeOverlay.LocalDownloader.GlassDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/bg_surface</item>
+        <item name="colorOnSurface">@color/ink_primary</item>
+        <item name="android:backgroundDimAmount">0.55</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.LocalDownloader.ClassicGlass</item>
+    </style>
+
+    <style name="ShapeAppearance.LocalDownloader.ClassicGlass" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">20dp</item>
     </style>
 
     <!-- Transparent overlay theme so sharing from Facebook/YouTube opens ONLY the download sheet -->

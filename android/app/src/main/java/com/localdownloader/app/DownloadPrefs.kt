@@ -14,6 +14,7 @@ object DownloadPrefs {
     private const val KEY_STORAGE_MODE = "download_storage_mode"
     private const val KEY_SD_CARD_TREE_URI = "sd_card_tree_uri"
     private const val KEY_SD_CARD_LABEL = "sd_card_label"
+    private const val KEY_SD_SUBFOLDER_NAME = "sd_card_subfolder_name"
 
     const val STORAGE_PHONE = "phone"
     const val STORAGE_SD_CARD = "sd_card"
@@ -52,12 +53,64 @@ object DownloadPrefs {
         prefs(context).edit().putString(KEY_SD_CARD_LABEL, label.ifBlank { "SD Card" }).apply()
     }
 
+    fun getSdCardSubfolderName(context: Context): String {
+        return prefs(context).getString(KEY_SD_SUBFOLDER_NAME, "").orEmpty().trim()
+    }
+
+    fun setSdCardSubfolderName(context: Context, folderName: String) {
+        val cleaned = sanitizeFolderName(folderName)
+        prefs(context).edit().putString(KEY_SD_SUBFOLDER_NAME, cleaned).apply()
+    }
+
+    fun sanitizeFolderName(raw: String): String {
+        return raw.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .trim()
+            .trim('.')
+            .take(50)
+    }
+
+    fun isRemovableSdCardUri(treeUri: android.net.Uri): Boolean {
+        return try {
+            val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+            val vol = docId.substringBefore(":", missingDelimiterValue = "").trim()
+            vol.isNotBlank() && !vol.equals("primary", ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isSdRootUri(treeUri: android.net.Uri): Boolean {
+        return try {
+            val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+            val path = docId.substringAfter(":", missingDelimiterValue = "").trim('/').trim()
+            path.isEmpty()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun hasPersistedSdPermission(context: Context, uriString: String?): Boolean {
         if (uriString.isNullOrBlank()) return false
         return try {
             val target = android.net.Uri.parse(uriString)
+            val targetDocId = try {
+                android.provider.DocumentsContract.getTreeDocumentId(target)
+            } catch (_: Exception) {
+                null
+            }
             context.contentResolver.persistedUriPermissions.any { perm ->
-                perm.uri == target && perm.isWritePermission
+                if (!perm.isWritePermission) return@any false
+                if (perm.uri == target || perm.uri.toString() == uriString) return@any true
+                if (targetDocId != null && perm.uri.authority == target.authority) {
+                    val permDocId = try {
+                        android.provider.DocumentsContract.getTreeDocumentId(perm.uri)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    permDocId == targetDocId
+                } else {
+                    false
+                }
             }
         } catch (_: Exception) {
             false
@@ -71,7 +124,13 @@ object DownloadPrefs {
 
     fun getStorageSummaryLabel(context: Context): String {
         return if (isSdCardReady(context)) {
-            "SD Card (${getSdCardLabel(context)})"
+            val base = getSdCardLabel(context)
+            val sub = getSdCardSubfolderName(context)
+            if (sub.isNotBlank() && !base.endsWith("/$sub", ignoreCase = true)) {
+                "$base/$sub"
+            } else {
+                base
+            }
         } else if (getStorageMode(context) == STORAGE_SD_CARD) {
             "SD Card (Folder needed)"
         } else {
@@ -85,12 +144,12 @@ object DownloadPrefs {
             val vol = docId.substringBefore(":", missingDelimiterValue = "").trim()
             val path = docId.substringAfter(":", missingDelimiterValue = "").trim('/').ifBlank { "Root" }
             when {
-                vol.equals("primary", ignoreCase = true) -> "Internal/$path"
+                vol.equals("primary", ignoreCase = true) -> "Phone/$path"
                 vol.isNotBlank() -> "SD Card/$path"
-                else -> "SD Card/$path"
+                else -> "External/$path"
             }
         } catch (_: Exception) {
-            "SD Card Folder"
+            "SD Card"
         }
     }
 

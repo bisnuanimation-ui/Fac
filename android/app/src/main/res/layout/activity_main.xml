@@ -789,13 +789,13 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
-                                android:background="@color/bg_subtle"
+                                android:background="@drawable/bg_glass_card"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center_vertical"
                                 android:orientation="horizontal"
-                                android:paddingHorizontal="12dp"
-                                android:paddingVertical="8dp">
+                                android:paddingHorizontal="14dp"
+                                android:paddingVertical="10dp">
 
                                 <ImageView
                                     android:layout_width="16dp"
@@ -819,7 +819,7 @@
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginStart="8dp"
-                                    android:text="Change"
+                                    android:text="Phone / SD"
                                     android:textColor="@color/accent_green"
                                     android:textSize="12sp"
                                     android:textStyle="bold" />

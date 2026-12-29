@@ -607,12 +607,14 @@ object VideoDownloadEngine {
 
             val ext = finalTemp.extension.lowercase().ifBlank { if (spec.isAudio) spec.ext else "mp4" }
             var savedToSd = false
+            var sdFallbackReason: String? = null
             val savedResult = if (DownloadPrefs.isSdCardReady(context)) {
-                val sdSaved = saveToSdCardTree(context, finalTemp, spec.isAudio, ext)
+                val (sdSaved, err) = saveToSdCardTreeWithReason(context, finalTemp, spec.isAudio, ext)
                 if (sdSaved != null) {
                     savedToSd = true
                     sdSaved
                 } else {
+                    sdFallbackReason = err
                     saveToPublicMediaStore(context, finalTemp, spec.isAudio, ext)
                 }
             } else {
@@ -620,7 +622,11 @@ object VideoDownloadEngine {
             } ?: throw IllegalStateException("Could not save file to storage.")
 
             completedSuccessfully = true
-            val savedLabel = if (savedToSd) "Saved to SD Card" else "Saved to Phone Storage"
+            val savedLabel = when {
+                savedToSd -> "Saved to ${DownloadPrefs.getStorageSummaryLabel(context)}"
+                sdFallbackReason != null -> "Saved to Phone (SD error: $sdFallbackReason)"
+                else -> "Saved to Phone Storage"
+            }
             onProgress(100, savedLabel)
             return savedResult
         } finally {
@@ -1179,15 +1185,117 @@ object VideoDownloadEngine {
             .replace("&gt;", ">")
     }
 
-    private fun saveToSdCardTree(
+    /**
+     * Finds an existing subfolder inside the user's selected SAF tree URI, or creates it if missing.
+     * Supports creating custom folders directly on removable SD cards (avoiding Android 11+ root write limits).
+     */
+    private fun findOrCreateChildFolder(
+        context: Context,
+        treeUri: Uri,
+        parentDocUri: Uri,
+        folderName: String
+    ): Uri? {
+        val clean = DownloadPrefs.sanitizeFolderName(folderName)
+        if (clean.isBlank()) return parentDocUri
+        val resolver = context.contentResolver
+        try {
+            val parentDocId = DocumentsContract.getDocumentId(parentDocUri)
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            resolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2) ?: ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR && name.equals(clean, ignoreCase = true)) {
+                        return DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return try {
+            DocumentsContract.createDocument(
+                resolver,
+                parentDocUri,
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                clean
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Creates a new custom folder directly inside the selected SD Card / external storage directory
+     * and sets it as the active destination for downloads and photo/video transfers.
+     * Returns Pair(displayPath, errorMessage).
+     */
+    fun createCustomSdFolder(context: Context, folderName: String): Pair<String?, String?> {
+        val clean = DownloadPrefs.sanitizeFolderName(folderName)
+        if (clean.isBlank()) return null to "Folder name cannot be empty."
+        val treeUriStr = DownloadPrefs.getSdCardTreeUri(context)
+            ?: return null to "Please select your SD Card first."
+        if (!DownloadPrefs.hasPersistedSdPermission(context, treeUriStr)) {
+            return null to "SD Card write permission missing. Re-select your SD Card folder."
+        }
+        val treeUri = try { Uri.parse(treeUriStr) } catch (_: Exception) {
+            return null to "Invalid SD Card URI."
+        }
+        return try {
+            val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            )
+            val created = findOrCreateChildFolder(context, treeUri, rootDocUri, clean)
+                ?: return null to "Could not create folder here. Pick an open folder inside your SD Card (not Android/data)."
+            DownloadPrefs.setSdCardSubfolderName(context, clean)
+            DownloadPrefs.setStorageMode(context, DownloadPrefs.STORAGE_SD_CARD)
+            val fullLabel = DownloadPrefs.getStorageSummaryLabel(context)
+            if (created.toString().isNotBlank()) fullLabel to null else null to "Folder creation failed."
+        } catch (e: Exception) {
+            null to (e.localizedMessage?.take(100) ?: "Could not create folder on SD Card.")
+        }
+    }
+
+    private fun resolveTargetSdFolderUri(context: Context, treeUri: Uri): Uri {
+        val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(
+            treeUri,
+            DocumentsContract.getTreeDocumentId(treeUri)
+        )
+        val configuredSub = DownloadPrefs.getSdCardSubfolderName(context)
+        val effectiveSub = when {
+            configuredSub.isNotBlank() -> configuredSub
+            // Android 11+ frequently forbids creating loose files directly in bare SD root;
+            // automatically route into a clean subfolder when root was selected.
+            DownloadPrefs.isSdRootUri(treeUri) -> "LocalDownloader"
+            else -> ""
+        }
+        if (effectiveSub.isBlank()) return rootDocUri
+        return findOrCreateChildFolder(context, treeUri, rootDocUri, effectiveSub) ?: rootDocUri
+    }
+
+    private fun saveToSdCardTreeWithReason(
         context: Context,
         sourceFile: File,
         isAudio: Boolean,
         ext: String
-    ): SavedMediaResult? {
-        if (!isValidMediaOutputFile(sourceFile, isAudio)) return null
-        val treeUriStr = DownloadPrefs.getSdCardTreeUri(context) ?: return null
-        val treeUri = try { Uri.parse(treeUriStr) } catch (_: Exception) { return null }
+    ): Pair<SavedMediaResult?, String?> {
+        if (!isValidMediaOutputFile(sourceFile, isAudio)) return null to "Invalid media file"
+        val treeUriStr = DownloadPrefs.getSdCardTreeUri(context) ?: return null to "No SD folder"
+        if (!DownloadPrefs.hasPersistedSdPermission(context, treeUriStr)) {
+            return null to "Permission expired"
+        }
+        val treeUri = try { Uri.parse(treeUriStr) } catch (_: Exception) { return null to "Bad URI" }
         val cleanBase = sourceFile.nameWithoutExtension
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
             .replace(Regex("\\.$ext$", RegexOption.IGNORE_CASE), "")
@@ -1198,63 +1306,108 @@ object VideoDownloadEngine {
         val mimeType = mimeTypeForMedia(ext, isAudio)
         return try {
             val resolver = context.contentResolver
-            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
-                treeUri,
-                DocumentsContract.getTreeDocumentId(treeUri)
-            )
-            val createdUri = DocumentsContract.createDocument(
+            val targetDirUri = resolveTargetSdFolderUri(context, treeUri)
+            var createdUri = DocumentsContract.createDocument(
                 resolver,
-                parentDocUri,
+                targetDirUri,
                 mimeType,
                 finalDisplayName
-            ) ?: return null
+            )
+            if (createdUri == null) {
+                // Retry once with unique timestamp name in case of provider collision
+                val uniqueName = "${cleanBase}_${System.currentTimeMillis() % 10000}.$ext"
+                createdUri = DocumentsContract.createDocument(
+                    resolver,
+                    targetDirUri,
+                    mimeType,
+                    uniqueName
+                )
+            }
+            if (createdUri == null) return null to "Write blocked by folder"
+
+            var written = 0L
             resolver.openOutputStream(createdUri)?.use { out ->
                 FileInputStream(sourceFile).use { input ->
-                    input.copyTo(out, 128 * 1024)
+                    written = input.copyTo(out, 256 * 1024)
+                    out.flush()
                 }
             } ?: run {
                 try { DocumentsContract.deleteDocument(resolver, createdUri) } catch (_: Exception) {}
-                return null
+                return null to "Could not open stream"
             }
-            SavedMediaResult(displayName = finalDisplayName, contentUri = createdUri.toString())
-        } catch (_: Exception) {
-            null
+            if (written <= 0L) {
+                try { DocumentsContract.deleteDocument(resolver, createdUri) } catch (_: Exception) {}
+                return null to "Empty write"
+            }
+            SavedMediaResult(displayName = finalDisplayName, contentUri = createdUri.toString()) to null
+        } catch (e: Exception) {
+            null to (e.localizedMessage?.take(60) ?: "Write failed")
         }
     }
 
     /**
-     * Copies an existing media Uri (from Phone Storage) directly into the user's selected SD Card folder.
+     * Copies an existing media Uri (Video, Photo, or Audio from Phone Storage) directly into
+     * the user's selected/created SD Card folder.
      * Returns the created SD Card Document Uri string on success, or null if copy fails.
      */
     fun copyUriToSdCard(
         context: Context,
         sourceUri: Uri,
         displayName: String,
-        mimeType: String
+        mimeType: String = ""
     ): String? {
         val treeUriStr = DownloadPrefs.getSdCardTreeUri(context) ?: return null
         if (!DownloadPrefs.hasPersistedSdPermission(context, treeUriStr)) return null
         val treeUri = try { Uri.parse(treeUriStr) } catch (_: Exception) { return null }
-        val safeName = displayName
+        val resolver = context.contentResolver
+        val resolvedMime = mimeType.ifBlank {
+            resolver.getType(sourceUri).orEmpty()
+        }.ifBlank { "application/octet-stream" }
+
+        val guessedExt = android.webkit.MimeTypeMap.getSingleton()
+            .getExtensionFromMimeType(resolvedMime)
+            .orEmpty()
+            .ifBlank {
+                when {
+                    resolvedMime.startsWith("image/") -> "jpg"
+                    resolvedMime.startsWith("audio/") -> "mp3"
+                    resolvedMime.startsWith("video/") -> "mp4"
+                    else -> "bin"
+                }
+            }
+
+        val cleanedRaw = displayName
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-            .take(90)
-            .ifBlank { "media_${System.currentTimeMillis()}.mp4" }
+            .trim()
+            .take(86)
+            .ifBlank { "media_${System.currentTimeMillis()}" }
+        val safeName = if (cleanedRaw.contains('.')) cleanedRaw else "$cleanedRaw.$guessedExt"
+
         return try {
-            val resolver = context.contentResolver
-            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
-                treeUri,
-                DocumentsContract.getTreeDocumentId(treeUri)
-            )
-            val createdUri = DocumentsContract.createDocument(
+            val targetDirUri = resolveTargetSdFolderUri(context, treeUri)
+            var createdUri = DocumentsContract.createDocument(
                 resolver,
-                parentDocUri,
-                mimeType.ifBlank { "application/octet-stream" },
+                targetDirUri,
+                resolvedMime,
                 safeName
-            ) ?: return null
+            )
+            if (createdUri == null) {
+                val base = safeName.substringBeforeLast('.')
+                val ext = safeName.substringAfterLast('.', guessedExt)
+                createdUri = DocumentsContract.createDocument(
+                    resolver,
+                    targetDirUri,
+                    resolvedMime,
+                    "${base}_${System.currentTimeMillis() % 10000}.$ext"
+                )
+            }
+            if (createdUri == null) return null
+
             var bytesWritten = 0L
             resolver.openInputStream(sourceUri)?.use { input ->
                 resolver.openOutputStream(createdUri)?.use { out ->
-                    bytesWritten = input.copyTo(out, 128 * 1024)
+                    bytesWritten = input.copyTo(out, 256 * 1024)
+                    out.flush()
                 }
             }
             if (bytesWritten <= 0L) {

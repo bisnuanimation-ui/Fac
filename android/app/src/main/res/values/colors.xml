@@ -4,11 +4,11 @@
     <color name="bg_subtle">#1E2025</color>
     <color name="bg_nav_track">#1E2025</color>
     <color name="ink_primary">#FFFFFF</color>
-    <color name="ink_secondary">#9BA0A8</color>
-    <color name="ink_tab_inactive">#7A7F87</color>
-    <color name="ink_muted">#686D75</color>
-    <color name="border_subtle">#26282E</color>
-    <color name="divider_subtle">#202227</color>
+    <color name="ink_secondary">#B8BDC6</color>
+    <color name="ink_tab_inactive">#9096A0</color>
+    <color name="ink_muted">#7E848E</color>
+    <color name="border_subtle">#2D3038</color>
+    <color name="divider_subtle">#23262D</color>
     <color name="accent_green">#00D65B</color>
     <color name="accent_text">#071B0E</color>
     <color name="vip_gold">#E6C573</color>

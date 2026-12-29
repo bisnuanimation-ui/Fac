@@ -346,23 +346,74 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         ActivityResultContracts.OpenDocumentTree()
     ) { treeUri: Uri? ->
         if (treeUri != null) {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             try {
-                contentResolver.takePersistableUriPermission(treeUri, flags)
+                contentResolver.takePersistableUriPermission(treeUri, readWriteFlags)
             } catch (_: Exception) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                }
             }
+            if (!DownloadPrefs.hasPersistedSdPermission(this, treeUri.toString())) {
+                Toast.makeText(
+                    this,
+                    "SD Card ফোল্ডারের write অনুমতি পাওয়া যায়নি। আবার ফোল্ডার বেছে 'Use this folder' চাপুন।",
+                    Toast.LENGTH_LONG
+                ).show()
+                updateStorageLocationUi()
+                return@registerForActivityResult
+            }
+            val previousUri = DownloadPrefs.getSdCardTreeUri(this)
             val label = DownloadPrefs.buildSdCardDisplayLabel(treeUri)
             DownloadPrefs.setSdCardTreeUri(this, treeUri.toString())
             DownloadPrefs.setSdCardLabel(this, label)
+            if (previousUri != treeUri.toString()) {
+                DownloadPrefs.setSdCardSubfolderName(this, "")
+            }
             DownloadPrefs.setStorageMode(this, DownloadPrefs.STORAGE_SD_CARD)
             updateStorageLocationUi()
-            Toast.makeText(
-                this,
-                "সরাসরি SD Card নির্বাচিত হয়েছে: $label",
-                Toast.LENGTH_LONG
-            ).show()
+
+            if (!DownloadPrefs.isRemovableSdCardUri(treeUri)) {
+                AlertDialog.Builder(this)
+                    .setTitle("ফোন মেমোরি সিলেক্ট হয়েছে")
+                    .setMessage(
+                        "আপনি ফোন স্টোরেজের ফোল্ডার বেছেছেন ($label)।\n\n" +
+                            "সরাসরি SD Card (অন্য মেমোরি) নিতে উপরের মেনু (☰) থেকে SD Card বেছে নিন।"
+                    )
+                    .setPositiveButton("SD Card বাছুন") { _, _ ->
+                        launchSdCardFolderPicker()
+                    }
+                    .setNegativeButton("এটাই ব্যবহার করুন", null)
+                    .show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "SD Card চালু হয়েছে ($label) — এখন সব ভিডিও ও অডিও সরাসরি SD Card-এ সেভ হবে।",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         } else {
             updateStorageLocationUi()
+        }
+    }
+
+    private val pickPhotosToSdLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            transferMultipleUrisToSdCard(uris, "ছবি")
+        }
+    }
+
+    private val pickVideosToSdLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            transferMultipleUrisToSdCard(uris, "ভিডিও")
         }
     }
 
@@ -676,48 +727,115 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         binding.tvStorageLocationRow.text = "Storage: $summary"
     }
 
+    private fun ensureSdCardReadyForTransfer(onReady: () -> Unit) {
+        if (!DownloadPrefs.hasPersistedSdPermission(this, DownloadPrefs.getSdCardTreeUri(this))) {
+            Toast.makeText(
+                this,
+                "আগে SD Card এর একটি ফোল্ডার নির্বাচন করুন।",
+                Toast.LENGTH_LONG
+            ).show()
+            launchSdCardFolderPicker()
+            return
+        }
+        onReady()
+    }
+
+    private fun showCreateSdFolderDialog() {
+        ensureSdCardReadyForTransfer {
+            val existing = DownloadPrefs.getSdCardSubfolderName(this).ifBlank { "LocalDownloader" }
+            val density = resources.displayMetrics.density
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                val padH = (22 * density).toInt()
+                val padV = (12 * density).toInt()
+                setPadding(padH, padV, padH, padV)
+            }
+            val input = EditText(this).apply {
+                hint = "ফোল্ডারের নাম (যেমন: MyVideos)"
+                setText(existing)
+                setSelection(text.length)
+                isSingleLine = true
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            }
+            val helper = TextView(this).apply {
+                text = "এই ফোল্ডারটি সরাসরি আপনার SD Card-এর ভিতর তৈরি হবে এবং সব নতুন ডাউনলোড, ছবি ও ভিডিও এখানে সরাসরি সেভ হবে।"
+                textSize = 12f
+                alpha = 0.78f
+                setPadding(0, (10 * density).toInt(), 0, 0)
+            }
+            container.addView(input)
+            container.addView(helper)
+
+            AlertDialog.Builder(this)
+                .setTitle("SD Card-এ নতুন ফোল্ডার তৈরি করুন")
+                .setView(container)
+                .setPositiveButton("তৈরি করে সেভ করুন") { _, _ ->
+                    val cleanName = DownloadPrefs.sanitizeFolderName(input.text?.toString().orEmpty())
+                        .ifBlank { "LocalDownloader" }
+                    lifecycleScope.launch {
+                        val (displayPath, errMsg) = withContext(Dispatchers.IO) {
+                            VideoDownloadEngine.createCustomSdFolder(applicationContext, cleanName)
+                        }
+                        updateStorageLocationUi()
+                        if (displayPath != null) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "ফোল্ডার তৈরি হয়েছে: $displayPath\nএখন সব ডাউনলোড এখানে সরাসরি সেভ হবে।",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            Toast.makeText(
+                                this@MainActivity,
+                                errMsg ?: "SD Card-এ ফোল্ডার তৈরি করা যায়নি।",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+                .setNegativeButton("বাদ দিন", null)
+                .show()
+        }
+    }
+
     private fun showStorageLocationDialog() {
         val isSdSelected = DownloadPrefs.getStorageMode(this) == DownloadPrefs.STORAGE_SD_CARD
         val isSdReady = DownloadPrefs.isSdCardReady(this)
-        val sdLabel = DownloadPrefs.getSdCardLabel(this)
-        val currentText = if (isSdReady) {
-            "SD Card ($sdLabel) — সব HD ভিডিও ও অডিও সরাসরি SD Card-এ সেভ হচ্ছে।"
+        val hasSdPerm = DownloadPrefs.hasPersistedSdPermission(this, DownloadPrefs.getSdCardTreeUri(this))
+        val sdSummary = if (hasSdPerm) {
+            val base = DownloadPrefs.getSdCardLabel(this)
+            val sub = DownloadPrefs.getSdCardSubfolderName(this)
+            if (sub.isNotBlank() && !base.endsWith("/$sub", ignoreCase = true)) "$base/$sub" else base
         } else {
-            "Phone Storage — সব HD ভিডিও ও অডিও ফোন স্টোরেজে সেভ হচ্ছে।"
+            "SD Card বেছে নিন"
         }
         val options = arrayOf(
-            if (!isSdSelected || !isSdReady) "✓ Phone Storage (ফোন স্টোরেজ)" else "Phone Storage (ফোন স্টোরেজ)",
-            if (isSdReady) "✓ SD Card: $sdLabel (সরাসরি SD Card)" else "SD Card (ফাইল ম্যানেজার খুলে ফোল্ডার সেভ করুন)",
-            "Change SD Card Folder (অন্য ফোল্ডার সেভ করুন)",
-            "Transfer Downloaded Files to SD Card (আগের ফাইল SD Card-এ নিন)"
+            if (!isSdSelected || !isSdReady) "✓ Phone (ফোন মেমোরি — ভিডিও ও অডিও)" else "Phone (ফোন মেমোরি — ভিডিও ও অডিও)",
+            if (isSdSelected && isSdReady) "✓ SD Card ($sdSummary)" else "SD Card ($sdSummary)"
         )
         AlertDialog.Builder(this)
-            .setTitle("Download Storage (Phone / SD Card)")
-            .setMessage("বর্তমান সেভ লোকেশন:\n$currentText")
+            .setTitle("সেভ লোকেশন (Phone / SD Card)")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
                         DownloadPrefs.setStorageMode(this, DownloadPrefs.STORAGE_PHONE)
                         updateStorageLocationUi()
-                        Toast.makeText(this, "এখন থেকে সব ফাইল Phone Storage-এ সেভ হবে।", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            this,
+                            "Phone চালু — সব ভিডিও ও অডিও ফোন মেমোরিতে সেভ হবে।",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                     1 -> {
-                        // Always open file manager straight to SD Card if not yet saved; otherwise keep active
-                        if (!isSdReady) {
-                            launchSdCardFolderPicker()
-                        } else {
+                        if (hasSdPerm) {
                             DownloadPrefs.setStorageMode(this, DownloadPrefs.STORAGE_SD_CARD)
                             updateStorageLocationUi()
-                            Toast.makeText(this, "সরাসরি SD Card চালু আছে: $sdLabel", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    2 -> launchSdCardFolderPicker()
-                    3 -> {
-                        if (!DownloadPrefs.hasPersistedSdPermission(this, DownloadPrefs.getSdCardTreeUri(this))) {
-                            Toast.makeText(this, "আগে SD Card-এর একটি ফোল্ডার সিলেক্ট করে সেভ করুন।", Toast.LENGTH_LONG).show()
-                            launchSdCardFolderPicker()
+                            Toast.makeText(
+                                this,
+                                "SD Card চালু ($sdSummary) — সব ভিডিও ও অডিও সরাসরি SD Card-এ সেভ হবে।",
+                                Toast.LENGTH_LONG
+                            ).show()
                         } else {
-                            transferAllDownloadsToSdCard()
+                            launchSdCardFolderPicker()
                         }
                     }
                 }
@@ -734,15 +852,15 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 val sdVolume = sm?.storageVolumes?.firstOrNull { it.isRemovable && !it.isPrimary }
                 val uuid = sdVolume?.uuid
                 if (!uuid.isNullOrBlank()) {
-                    initialUri = android.provider.DocumentsContract.buildRootUri(
+                    initialUri = android.provider.DocumentsContract.buildDocumentUri(
                         "com.android.externalstorage.documents",
-                        uuid
+                        "$uuid:"
                     )
                 }
             }
             Toast.makeText(
                 this,
-                "SD Card থেকে একটি ফোল্ডার বেছে 'Use this folder' চাপুন।",
+                "উপরের মেনু (☰) থেকে SD Card বেছে 'Use this folder' চাপুন।",
                 Toast.LENGTH_LONG
             ).show()
             pickSdCardFolderLauncher.launch(initialUri)
@@ -755,32 +873,108 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         }
     }
 
-    private fun transferMediaItemToSdCard(item: DeviceMediaItem) {
-        if (!DownloadPrefs.hasPersistedSdPermission(this, DownloadPrefs.getSdCardTreeUri(this))) {
-            Toast.makeText(this, "আগে Storage থেকে একটি SD Card ফোল্ডার নির্বাচন করুন।", Toast.LENGTH_LONG).show()
-            showStorageLocationDialog()
-            return
-        }
-        val mime = if (item.isAudio) "audio/mpeg" else "video/mp4"
-        val ext = if (item.isAudio) "mp3" else "mp4"
-        val fileName = if (item.title.contains('.')) item.title else "${item.title}.$ext"
-        Toast.makeText(this, "SD Card এ কপি হচ্ছে: ${item.title}...", Toast.LENGTH_SHORT).show()
-        lifecycleScope.launch {
-            val savedUri = withContext(Dispatchers.IO) {
-                VideoDownloadEngine.copyUriToSdCard(applicationContext, item.uri, fileName, mime)
+    private fun resolveDisplayNameForUri(uri: Uri, fallbackPrefix: String, index: Int): String {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val raw = c.getString(idx)
+                        if (!raw.isNullOrBlank()) return raw
+                    }
+                }
             }
-            if (savedUri != null) {
+        } catch (_: Exception) {
+        }
+        val mime = try { contentResolver.getType(uri).orEmpty() } catch (_: Exception) { "" }
+        val ext = when {
+            mime.contains("png") -> "png"
+            mime.contains("webp") -> "webp"
+            mime.contains("heic") -> "heic"
+            mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+            mime.startsWith("image/") -> "jpg"
+            mime.contains("mkv") || mime.contains("matroska") -> "mkv"
+            mime.contains("webm") -> "webm"
+            mime.contains("quicktime") -> "mov"
+            mime.startsWith("video/") -> "mp4"
+            mime.startsWith("audio/") -> "mp3"
+            else -> "bin"
+        }
+        return "${fallbackPrefix}_${System.currentTimeMillis()}_$index.$ext"
+    }
+
+    private fun transferMultipleUrisToSdCard(uris: List<Uri>, mediaLabel: String) {
+        ensureSdCardReadyForTransfer {
+            val total = uris.size
+            val destLabel = DownloadPrefs.getStorageSummaryLabel(this)
+            Toast.makeText(
+                this,
+                "${total}টি $mediaLabel সরাসরি SD Card-এ ($destLabel) ট্রান্সফার হচ্ছে...",
+                Toast.LENGTH_SHORT
+            ).show()
+            lifecycleScope.launch {
+                var copied = 0
+                withContext(Dispatchers.IO) {
+                    uris.forEachIndexed { idx, uri ->
+                        val mime = try { contentResolver.getType(uri).orEmpty() } catch (_: Exception) { "" }
+                        val fallback = if (mediaLabel == "ছবি") "photo" else "video"
+                        val name = resolveDisplayNameForUri(uri, fallback, idx + 1)
+                        val saved = VideoDownloadEngine.copyUriToSdCard(applicationContext, uri, name, mime)
+                        if (saved != null) copied += 1
+                    }
+                }
+                val finalDest = DownloadPrefs.getStorageSummaryLabel(this@MainActivity)
                 Toast.makeText(
                     this@MainActivity,
-                    "সফলভাবে SD Card এ ট্রান্সফার হয়েছে: ${DownloadPrefs.getSdCardLabel(this@MainActivity)}",
+                    if (copied > 0) {
+                        "$copied/$total টি $mediaLabel সফলভাবে সেভ হয়েছে: $finalDest"
+                    } else {
+                        "SD Card-এ কপি করা যায়নি। আবার ফোল্ডার সিলেক্ট করে চেষ্টা করুন।"
+                    },
                     Toast.LENGTH_LONG
                 ).show()
-            } else {
-                Toast.makeText(
-                    this@MainActivity,
-                    "SD Card এ কপি করা যায়নি। ফোল্ডার অনুমতি চেক করুন।",
-                    Toast.LENGTH_LONG
-                ).show()
+            }
+        }
+    }
+
+    private fun transferMediaItemToSdCard(item: DeviceMediaItem) {
+        ensureSdCardReadyForTransfer {
+            val detectedMime = try {
+                contentResolver.getType(item.uri).orEmpty()
+            } catch (_: Exception) {
+                ""
+            }.ifBlank {
+                if (item.isAudio) "audio/mpeg" else "video/mp4"
+            }
+            val ext = when {
+                detectedMime.contains("png") -> "png"
+                detectedMime.contains("webp") -> "webp"
+                detectedMime.contains("jpeg") || detectedMime.contains("jpg") -> "jpg"
+                detectedMime.contains("mkv") || detectedMime.contains("matroska") -> "mkv"
+                detectedMime.contains("webm") -> "webm"
+                item.isAudio -> "mp3"
+                else -> "mp4"
+            }
+            val fileName = if (item.title.contains('.')) item.title else "${item.title}.$ext"
+            val destLabel = DownloadPrefs.getStorageSummaryLabel(this)
+            Toast.makeText(this, "SD Card-এ কপি হচ্ছে: ${item.title}...", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                val savedUri = withContext(Dispatchers.IO) {
+                    VideoDownloadEngine.copyUriToSdCard(applicationContext, item.uri, fileName, detectedMime)
+                }
+                if (savedUri != null) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "সফলভাবে SD Card-এ ট্রান্সফার হয়েছে: $destLabel",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "SD Card-এ কপি করা যায়নি। ফোল্ডার অনুমতি চেক করুন।",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
     }
@@ -792,20 +986,27 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             Toast.makeText(this, "ফোন স্টোরেজে ট্রান্সফার করার মতো ডাউনলোড পাওয়া যায়নি।", Toast.LENGTH_LONG).show()
             return
         }
-        Toast.makeText(this, "${entries.size}টি ফাইল SD Card এ ট্রান্সফার হচ্ছে...", Toast.LENGTH_SHORT).show()
+        val destLabel = DownloadPrefs.getStorageSummaryLabel(this)
+        Toast.makeText(this, "${entries.size}টি ফাইল $destLabel এ ট্রান্সফার হচ্ছে...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             var copied = 0
             withContext(Dispatchers.IO) {
                 for (entry in entries) {
                     val uri = try { Uri.parse(entry.contentUri) } catch (_: Exception) { continue }
-                    val mime = if (entry.isAudio) "audio/mpeg" else "video/mp4"
+                    val mime = try {
+                        contentResolver.getType(uri).orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }.ifBlank {
+                        if (entry.isAudio) "audio/mpeg" else "video/mp4"
+                    }
                     val res = VideoDownloadEngine.copyUriToSdCard(applicationContext, uri, entry.fileName, mime)
                     if (res != null) copied += 1
                 }
             }
             Toast.makeText(
                 this@MainActivity,
-                if (copied > 0) "${copied}টি ফাইল সফলভাবে SD Card এ কপি হয়েছে।" else "কোনো ফাইল কপি করা যায়নি। ফোল্ডার পারমিশন চেক করুন।",
+                if (copied > 0) "$copied/${entries.size} টি ফাইল সফলভাবে $destLabel এ কপি হয়েছে।" else "কোনো ফাইল কপি করা যায়নি। ফোল্ডার পারমিশন চেক করুন।",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -850,6 +1051,8 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         dialog.show()
     }
 
+    private var lastBackPressMs = 0L
+
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -859,8 +1062,19 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                     vinylAudioStageOpen -> setVinylAudioMode(false)
                     isOverlayOpen -> closePlayerOverlay()
                     else -> {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
+                        val now = System.currentTimeMillis()
+                        if (now - lastBackPressMs < 2000L) {
+                            finish()
+                        } else {
+                            lastBackPressMs = now
+                            val activeCount = DownloadHistoryManager.getActiveList().size
+                            val msg = if (activeCount > 0) {
+                                "ডাউনলোড চলছে — বের হতে আবার Back চাপুন (ব্যাকগ্রাউন্ডে ডাউনলোড চলবে)।"
+                            } else {
+                                "অ্যাপ থেকে বের হতে আবার Back চাপুন।"
+                            }
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }
