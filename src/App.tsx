@@ -3242,15 +3242,18 @@ export default function App() {
       {/* TAB 4: ME (PLAYit 4x2 Feature Grid, VIP Activated Banner, Settings, Recycle Bin, Secret 5-tap Admin) */}
       {bottomTab === 'me' && (
         <main className="w-full max-w-[960px] mx-auto px-4 pt-2 flex flex-col gap-3.5 flex-1">
-          {/* Profile + VIP Activated Banner */}
+          {/* Profile Banner (Frosted Glass) */}
           <div
-            style={{backgroundColor: theme.surface, borderColor: theme.border}}
-            className="rounded-2xl border p-4 flex items-center justify-between gap-3"
+            className={`${theme.isLight ? 'glass-card-surface-light text-slate-900' : 'glass-card-surface text-white'} rounded-3xl p-4 flex items-center justify-between gap-3`}
           >
             <div className="flex items-center gap-3 min-w-0">
-              <img src={APP_LOGO_SRC} alt="Profile" className="w-12 h-12 rounded-xl object-cover shrink-0" />
+              <div
+                className={`${theme.isLight ? 'glass-btn-light' : 'glass-btn'} p-1 rounded-2xl shrink-0`}
+              >
+                <img src={APP_LOGO_SRC} alt="Profile" className="w-11 h-11 rounded-xl object-cover" />
+              </div>
               <div className="min-w-0">
-                <p className="text-[15px] font-semibold truncate">
+                <p className="text-[15px] font-bold tracking-tight truncate">
                   {signedPhone?.flag} {signedPhone?.fullPhone}
                 </p>
                 <p style={{color: theme.muted}} className="text-[12px] truncate">
@@ -3262,17 +3265,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={handlePhoneLogout}
-                className="px-2.5 py-1 rounded-lg border border-[#EF4444]/60 text-[#EF4444] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                className="px-3 py-1.5 rounded-full backdrop-blur-md bg-[#EF4444]/15 border border-[#EF4444]/45 text-[#EF4444] text-[11px] font-bold flex items-center gap-1 hover:bg-[#EF4444]/25 cursor-pointer"
               >
                 <LogOut className="w-3 h-3" /> Log Out
               </button>
             </div>
           </div>
 
-          {/* 4x2 PLAYit Feature Grid */}
+          {/* 4x2 Quick Feature Grid (Every Button & Icon Tile Frosted Glass) */}
           <div
-            style={{backgroundColor: theme.surface, borderColor: theme.border}}
-            className="rounded-2xl border p-3.5 grid grid-cols-4 gap-2.5"
+            className={`${theme.isLight ? 'glass-card-surface-light text-slate-900' : 'glass-card-surface text-white'} rounded-3xl p-3.5 grid grid-cols-4 gap-2.5`}
           >
             {[
               {
@@ -3337,35 +3339,38 @@ export default function App() {
                   key={item.label}
                   type="button"
                   onClick={item.onClick}
-                  className="py-2.5 px-1 rounded-xl hover:bg-white/5 flex flex-col items-center justify-center gap-1.5 cursor-pointer"
+                  className={`${theme.isLight ? 'glass-btn-light hover:brightness-95' : 'glass-btn hover:bg-white/15'} py-2.5 px-1 rounded-2xl flex flex-col items-center justify-center gap-1.5 cursor-pointer`}
                 >
                   <div
-                    style={{backgroundColor: theme.surfaceAlt, color: item.color}}
-                    className="w-10 h-10 rounded-xl flex items-center justify-center"
+                    style={{
+                      backgroundColor: `${item.color}22`,
+                      borderColor: `${item.color}44`,
+                      color: item.color,
+                    }}
+                    className="w-10 h-10 rounded-xl border backdrop-blur-md flex items-center justify-center"
                   >
                     <Icon className="w-5 h-5" />
                   </div>
-                  <span className="text-[11px] font-medium text-center leading-tight">{item.label}</span>
+                  <span className="text-[11px] font-semibold text-center leading-tight">{item.label}</span>
                 </button>
               );
             })}
           </div>
 
-          {/* Theme Center (Expandable from Theme Button or always openable) */}
+          {/* Theme Center (Frosted Glass) */}
           {meThemesExpanded && (
             <div
-              style={{backgroundColor: theme.surface, borderColor: theme.border}}
-              className="rounded-2xl border p-4"
+              className={`${theme.isLight ? 'glass-card-surface-light text-slate-900' : 'glass-card-surface text-white'} rounded-3xl p-4`}
             >
               <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center gap-2">
                   <Palette style={{color: theme.accent}} className="w-4 h-4" />
-                  <h2 className="text-[15px] font-semibold">Theme Center</h2>
+                  <h2 className="text-[15px] font-bold tracking-tight">Theme Center</h2>
                 </div>
                 <button
                   type="button"
                   onClick={() => setMeThemesExpanded(false)}
-                  className="p-1 opacity-70 hover:opacity-100 cursor-pointer"
+                  className={`${theme.isLight ? 'glass-btn-light' : 'glass-btn'} w-8 h-8 rounded-full flex items-center justify-center opacity-85 hover:opacity-100 cursor-pointer`}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -3378,14 +3383,14 @@ export default function App() {
                     src={customThemePhoto}
                     alt="Selected wallpaper"
                     style={{borderColor: theme.accent}}
-                    className="w-10 h-10 rounded-lg object-cover border-2 shrink-0"
+                    className="w-10 h-10 rounded-xl object-cover border-2 shrink-0"
                   />
                 )}
                 <button
                   type="button"
                   onClick={() => customThemeInputRef.current?.click()}
                   style={{backgroundColor: theme.accent, color: theme.accentText}}
-                  className="flex-1 min-h-[40px] px-3 rounded-xl text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="flex-1 min-h-[42px] px-3 rounded-2xl text-[12px] font-bold shadow-lg flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <ImageIcon className="w-4 h-4" />
                   Upload Your Photo
@@ -3402,7 +3407,7 @@ export default function App() {
                       }
                       showToast('Photo wallpaper removed.');
                     }}
-                    className="min-h-[40px] px-3 rounded-xl border border-[#EF4444]/60 text-[#EF4444] text-[12px] font-semibold cursor-pointer"
+                    className="min-h-[42px] px-3.5 rounded-2xl backdrop-blur-md bg-[#EF4444]/15 border border-[#EF4444]/50 text-[#EF4444] text-[12px] font-bold cursor-pointer"
                   >
                     Remove
                   </button>
@@ -3418,10 +3423,9 @@ export default function App() {
                       type="button"
                       onClick={() => setThemeId(t.id)}
                       style={{
-                        backgroundColor: t.surfaceAlt,
-                        borderColor: active ? t.accent : theme.border,
+                        borderColor: active ? t.accent : undefined,
                       }}
-                      className="p-3 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer"
+                      className={`${theme.isLight ? 'glass-btn-light text-slate-900' : 'glass-btn text-white'} p-3 rounded-2xl border flex items-center justify-between gap-2 text-left cursor-pointer`}
                     >
                       <div className="flex items-center gap-2.5">
                         <span
@@ -3430,7 +3434,7 @@ export default function App() {
                         >
                           <span style={{backgroundColor: t.accent}} className="w-2.5 h-2.5 rounded-full" />
                         </span>
-                        <span style={{color: t.text}} className="text-[13px] font-medium">
+                        <span className="text-[13px] font-semibold">
                           {t.name}
                         </span>
                       </div>
@@ -3442,21 +3446,22 @@ export default function App() {
             </div>
           )}
 
-          {/* PLAYit ME Menu Rows */}
+          {/* Menu Rows (Individual Frosted Glass Pills / Card) */}
           <div
-            style={{backgroundColor: theme.surface, borderColor: theme.border}}
-            className="rounded-2xl border divide-y divide-white/5 overflow-hidden"
+            className={`${theme.isLight ? 'glass-card-surface-light text-slate-900 divide-black/10' : 'glass-card-surface text-white divide-white/10'} rounded-3xl divide-y overflow-hidden`}
           >
             <button
               type="button"
               onClick={() => setSettingsModalOpen(true)}
-              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+              className="w-full min-h-[54px] px-4 flex items-center justify-between gap-3 hover:bg-white/10 text-left cursor-pointer"
             >
               <div className="flex items-center gap-3">
-                <Settings style={{color: theme.accent}} className="w-4 h-4" />
-                <span className="text-[14px] font-medium">Settings (Permissions &amp; Playback)</span>
+                <span className={`${theme.isLight ? 'glass-btn-light' : 'glass-btn'} w-8 h-8 rounded-xl flex items-center justify-center shrink-0`}>
+                  <Settings style={{color: theme.accent}} className="w-4 h-4" />
+                </span>
+                <span className="text-[14px] font-semibold">Settings (Permissions &amp; Playback)</span>
               </div>
-              <ChevronRight className="w-4 h-4 opacity-50" />
+              <ChevronRight className="w-4 h-4 opacity-60" />
             </button>
 
             <button
@@ -3468,11 +3473,13 @@ export default function App() {
                   handleSelectSdStorage();
                 }
               }}
-              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+              className="w-full min-h-[54px] px-4 flex items-center justify-between gap-3 hover:bg-white/10 text-left cursor-pointer"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <HardDrive style={{color: theme.accent}} className="w-4 h-4 shrink-0" />
-                <span className="text-[14px] font-medium truncate">
+                <span className={`${theme.isLight ? 'glass-btn-light' : 'glass-btn'} w-8 h-8 rounded-xl flex items-center justify-center shrink-0`}>
+                  <HardDrive style={{color: theme.accent}} className="w-4 h-4" />
+                </span>
+                <span className="text-[14px] font-semibold truncate">
                   Save to:{' '}
                   {storageMode === 'sd_card'
                     ? sdFolderName
@@ -3481,75 +3488,88 @@ export default function App() {
                     : 'Phone'}
                 </span>
               </div>
-              <span style={{color: theme.accent}} className="text-[11px] font-bold shrink-0">
-                {storageMode === 'sd_card' ? 'Switch to Phone' : 'Switch to SD Card'}
+              <span
+                style={{color: theme.accent, borderColor: `${theme.accent}55`, backgroundColor: `${theme.accent}18`}}
+                className="px-2.5 py-1 rounded-full border backdrop-blur-md text-[11px] font-bold shrink-0"
+              >
+                {storageMode === 'sd_card' ? 'Phone' : 'SD Card'}
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => setRecycleModalOpen(true)}
-              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+              className="w-full min-h-[54px] px-4 flex items-center justify-between gap-3 hover:bg-white/10 text-left cursor-pointer"
             >
               <div className="flex items-center gap-3">
-                <Trash2 className="w-4 h-4 text-[#EF4444]" />
-                <span className="text-[14px] font-medium">Recycle Bin</span>
+                <span className={`${theme.isLight ? 'glass-btn-light' : 'glass-btn'} w-8 h-8 rounded-xl flex items-center justify-center shrink-0`}>
+                  <Trash2 className="w-4 h-4 text-[#EF4444]" />
+                </span>
+                <span className="text-[14px] font-semibold">Recycle Bin</span>
               </div>
               <div className="flex items-center gap-2">
                 <span style={{color: theme.muted}} className="text-[12px] tabular-nums">
                   {recycleBin.length} · {formatBytes(totalRecycleBytes)}
                 </span>
-                <ChevronRight className="w-4 h-4 opacity-50" />
+                <ChevronRight className="w-4 h-4 opacity-60" />
               </div>
             </button>
 
             <button
               type="button"
               onClick={() => void handleShareAppOrItem('local downloader')}
-              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+              className="w-full min-h-[54px] px-4 flex items-center justify-between gap-3 hover:bg-white/10 text-left cursor-pointer"
             >
               <div className="flex items-center gap-3">
-                <Share2 style={{color: theme.accent}} className="w-4 h-4" />
-                <span className="text-[14px] font-medium">Share App</span>
+                <span className={`${theme.isLight ? 'glass-btn-light' : 'glass-btn'} w-8 h-8 rounded-xl flex items-center justify-center shrink-0`}>
+                  <Share2 style={{color: theme.accent}} className="w-4 h-4" />
+                </span>
+                <span className="text-[14px] font-semibold">Share App</span>
               </div>
-              <ChevronRight className="w-4 h-4 opacity-50" />
+              <ChevronRight className="w-4 h-4 opacity-60" />
             </button>
 
             <button
               type="button"
               onClick={() => setHelpModalOpen(true)}
-              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+              className="w-full min-h-[54px] px-4 flex items-center justify-between gap-3 hover:bg-white/10 text-left cursor-pointer"
             >
               <div className="flex items-center gap-3">
-                <Info style={{color: '#3B82F6'}} className="w-4 h-4" />
-                <span className="text-[14px] font-medium">Help &amp; Feedback · Facebook</span>
+                <span className={`${theme.isLight ? 'glass-btn-light' : 'glass-btn'} w-8 h-8 rounded-xl flex items-center justify-center shrink-0`}>
+                  <Info style={{color: '#3B82F6'}} className="w-4 h-4" />
+                </span>
+                <span className="text-[14px] font-semibold">Help &amp; Feedback · Facebook</span>
               </div>
-              <ChevronRight className="w-4 h-4 opacity-50" />
+              <ChevronRight className="w-4 h-4 opacity-60" />
             </button>
 
             {isAdminPhoneNumber(signedPhone?.fullPhone) && (
               <button
                 type="button"
                 onClick={() => setAdminPanelOpen(true)}
-                className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+                className="w-full min-h-[54px] px-4 flex items-center justify-between gap-3 hover:bg-white/10 text-left cursor-pointer"
               >
                 <div className="flex items-center gap-3">
-                  <Shield style={{color: theme.accent}} className="w-4 h-4" />
-                  <span style={{color: theme.accent}} className="text-[14px] font-semibold">
+                  <span className={`${theme.isLight ? 'glass-btn-light' : 'glass-btn'} w-8 h-8 rounded-xl flex items-center justify-center shrink-0`}>
+                    <Shield style={{color: theme.accent}} className="w-4 h-4" />
+                  </span>
+                  <span style={{color: theme.accent}} className="text-[14px] font-bold">
                     Admin Panel
                   </span>
                 </div>
-                <ChevronRight className="w-4 h-4 opacity-50" />
+                <ChevronRight className="w-4 h-4 opacity-60" />
               </button>
             )}
 
             <button
               type="button"
               onClick={handlePhoneLogout}
-              className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 hover:bg-white/5 text-left cursor-pointer"
+              className="w-full min-h-[54px] px-4 flex items-center justify-between gap-3 hover:bg-[#EF4444]/10 text-left cursor-pointer"
             >
               <div className="flex items-center gap-3">
-                <LogOut className="w-4 h-4 text-[#EF4444]" />
+                <span className="w-8 h-8 rounded-xl backdrop-blur-md bg-[#EF4444]/15 border border-[#EF4444]/35 flex items-center justify-center shrink-0">
+                  <LogOut className="w-4 h-4 text-[#EF4444]" />
+                </span>
                 <span className="text-[14px] font-semibold text-[#EF4444]">
                   Log Out / Switch Number
                 </span>
@@ -3558,7 +3578,7 @@ export default function App() {
             </button>
           </div>
 
-          {/* Secret 5-tap version footer — 1-tap if logged in with 01332756124 */}
+          {/* Secret 5-tap version footer (Subtle Frosted Pill) */}
           <button
             type="button"
             onClick={() => {
@@ -3575,7 +3595,7 @@ export default function App() {
               }
             }}
             style={{color: theme.muted}}
-            className="py-3 text-center text-[12px] opacity-65 cursor-default select-none"
+            className={`${theme.isLight ? 'glass-pill-light' : 'glass-pill'} mx-auto my-2 px-4 py-1.5 rounded-full text-[11px] font-medium opacity-80 hover:opacity-100 cursor-default select-none`}
           >
             About · local downloader v1.0.15
           </button>

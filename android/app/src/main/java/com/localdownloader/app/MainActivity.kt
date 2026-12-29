@@ -2528,39 +2528,55 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         binding.tvVideoCount.setTextColor(theme.muted)
         binding.tvShuffleCount.setTextColor(theme.text)
 
-        binding.dividerBottomNav.setBackgroundColor(theme.border)
-        binding.layoutBottomNav.setBackgroundColor(cardSurface)
-        binding.layoutMiniPlayer.setBackgroundColor(theme.surfaceAlt)
+        val glassCardBg = if (theme.isLight) {
+            ColorUtils.setAlphaComponent(cardSurface, 228)
+        } else {
+            ColorUtils.setAlphaComponent(Color.WHITE, 22)
+        }
+        val glassStroke = if (theme.isLight) {
+            ColorUtils.setAlphaComponent(Color.BLACK, 26)
+        } else {
+            ColorUtils.setAlphaComponent(Color.WHITE, 48)
+        }
+
+        binding.dividerBottomNav.setBackgroundColor(glassStroke)
+        binding.layoutBottomNav.setBackgroundColor(glassCardBg)
+        binding.layoutMiniPlayer.setBackgroundColor(glassCardBg)
         binding.tvMiniTitle.setTextColor(theme.text)
         binding.tvMiniSub.setTextColor(theme.muted)
         binding.btnMiniPlayPause.imageTintList = ColorStateList.valueOf(theme.text)
         binding.btnMiniClose.imageTintList = ColorStateList.valueOf(theme.muted)
 
-        binding.etDownloadUrl.setBackgroundColor(theme.surfaceAlt)
+        binding.etDownloadUrl.setBackgroundResource(R.drawable.bg_glass_input)
         binding.etDownloadUrl.setTextColor(theme.text)
         binding.btnFetchDownloadUrl.backgroundTintList = ColorStateList.valueOf(theme.accent)
         binding.btnFetchDownloadUrl.setTextColor(theme.accentText)
         binding.tvDownloadPlatformsNote.setTextColor(theme.muted)
 
-        binding.cardMeProfile.setCardBackgroundColor(cardSurface)
-        binding.cardMeProfile.strokeColor = theme.border
-        binding.cardMeQuickGrid.setCardBackgroundColor(cardSurface)
-        binding.cardMeQuickGrid.strokeColor = theme.border
-        binding.cardMeMenu.setCardBackgroundColor(cardSurface)
-        binding.cardMeMenu.strokeColor = theme.border
+        binding.cardMeProfile.setCardBackgroundColor(glassCardBg)
+        binding.cardMeProfile.strokeColor = glassStroke
+        binding.cardMeProfile.radius = 20f * resources.displayMetrics.density
+        binding.cardMeQuickGrid.setCardBackgroundColor(glassCardBg)
+        binding.cardMeQuickGrid.strokeColor = glassStroke
+        binding.cardMeQuickGrid.radius = 20f * resources.displayMetrics.density
+        binding.cardMeMenu.setCardBackgroundColor(glassCardBg)
+        binding.cardMeMenu.strokeColor = glassStroke
+        binding.cardMeMenu.radius = 20f * resources.displayMetrics.density
         binding.tvMePhone.setTextColor(theme.text)
         binding.tvMeCountry.setTextColor(theme.muted)
         binding.tvSecretVersionFooter.setTextColor(theme.muted)
-        binding.cardMeThemes.setCardBackgroundColor(cardSurface)
-        binding.cardMeThemes.strokeColor = theme.border
+        binding.cardMeThemes.setCardBackgroundColor(glassCardBg)
+        binding.cardMeThemes.strokeColor = glassStroke
+        binding.cardMeThemes.radius = 20f * resources.displayMetrics.density
         binding.btnUploadThemePhoto.backgroundTintList = ColorStateList.valueOf(theme.accent)
         binding.btnUploadThemePhoto.setTextColor(theme.accentText)
 
-        binding.layoutVaultLock.setCardBackgroundColor(cardSurface)
-        binding.layoutVaultLock.strokeColor = theme.border
+        binding.layoutVaultLock.setCardBackgroundColor(glassCardBg)
+        binding.layoutVaultLock.strokeColor = glassStroke
+        binding.layoutVaultLock.radius = 20f * resources.displayMetrics.density
         binding.tvVaultLockTitle.setTextColor(theme.text)
         binding.tvVaultLockSub.setTextColor(theme.muted)
-        binding.etVaultPin.setBackgroundColor(theme.surfaceAlt)
+        binding.etVaultPin.setBackgroundResource(R.drawable.bg_glass_input)
         binding.etVaultPin.setTextColor(theme.text)
         binding.btnVaultUnlock.backgroundTintList = ColorStateList.valueOf(theme.accent)
         binding.btnVaultUnlock.setTextColor(theme.accentText)

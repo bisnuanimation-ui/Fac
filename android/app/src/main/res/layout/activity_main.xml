@@ -1117,10 +1117,10 @@
                         android:id="@+id/cardMeProfile"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        app:cardBackgroundColor="@color/bg_surface"
-                        app:cardCornerRadius="16dp"
+                        app:cardBackgroundColor="#16FFFFFF"
+                        app:cardCornerRadius="20dp"
                         app:cardElevation="0dp"
-                        app:strokeColor="@color/border_subtle"
+                        app:strokeColor="#30FFFFFF"
                         app:strokeWidth="1dp">
 
                         <LinearLayout
@@ -1186,27 +1186,29 @@
                                     android:insetTop="0dp"
                                     android:insetBottom="0dp"
                                     android:minWidth="0dp"
-                                    android:paddingHorizontal="10dp"
+                                    android:paddingHorizontal="12dp"
                                     android:text="Log Out"
                                     android:textAllCaps="false"
                                     android:textColor="#EF4444"
                                     android:textSize="11sp"
-                                    app:cornerRadius="8dp"
-                                    app:strokeColor="#EF4444" />
+                                    android:textStyle="bold"
+                                    app:backgroundTint="#26EF4444"
+                                    app:cornerRadius="16dp"
+                                    app:strokeColor="#80EF4444" />
                             </LinearLayout>
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <!-- 4x2 Quick Feature Grid Card (Matches Web Rounded Tile Grid) -->
+                    <!-- 4x2 Quick Feature Grid Card (Frosted Glass) -->
                     <com.google.android.material.card.MaterialCardView
                         android:id="@+id/cardMeQuickGrid"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        app:cardBackgroundColor="@color/bg_surface"
-                        app:cardCornerRadius="16dp"
+                        app:cardBackgroundColor="#16FFFFFF"
+                        app:cardCornerRadius="20dp"
                         app:cardElevation="0dp"
-                        app:strokeColor="@color/border_subtle"
+                        app:strokeColor="#30FFFFFF"
                         app:strokeWidth="1dp">
 
                         <LinearLayout
@@ -1225,20 +1227,22 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="?attr/selectableItemBackground"
+                                    android:layout_margin="3dp"
+                                    android:background="@drawable/bg_glass_button"
                                     android:clickable="true"
                                     android:focusable="true"
                                     android:gravity="center"
                                     android:orientation="vertical"
-                                    android:paddingVertical="8dp">
+                                    android:paddingVertical="10dp">
 
                                     <com.google.android.material.card.MaterialCardView
                                         android:layout_width="40dp"
                                         android:layout_height="40dp"
-                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardBackgroundColor="#223B82F6"
                                         app:cardCornerRadius="12dp"
                                         app:cardElevation="0dp"
-                                        app:strokeWidth="0dp">
+                                        app:strokeColor="#443B82F6"
+                                        app:strokeWidth="1dp">
 
                                         <ImageView
                                             android:layout_width="20dp"
@@ -1263,20 +1267,22 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="?attr/selectableItemBackground"
+                                    android:layout_margin="3dp"
+                                    android:background="@drawable/bg_glass_button"
                                     android:clickable="true"
                                     android:focusable="true"
                                     android:gravity="center"
                                     android:orientation="vertical"
-                                    android:paddingVertical="8dp">
+                                    android:paddingVertical="10dp">
 
                                     <com.google.android.material.card.MaterialCardView
                                         android:layout_width="40dp"
                                         android:layout_height="40dp"
-                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardBackgroundColor="#2200D65B"
                                         app:cardCornerRadius="12dp"
                                         app:cardElevation="0dp"
-                                        app:strokeWidth="0dp">
+                                        app:strokeColor="#4400D65B"
+                                        app:strokeWidth="1dp">
 
                                         <ImageView
                                             android:layout_width="20dp"
@@ -1301,20 +1307,22 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="?attr/selectableItemBackground"
+                                    android:layout_margin="3dp"
+                                    android:background="@drawable/bg_glass_button"
                                     android:clickable="true"
                                     android:focusable="true"
                                     android:gravity="center"
                                     android:orientation="vertical"
-                                    android:paddingVertical="8dp">
+                                    android:paddingVertical="10dp">
 
                                     <com.google.android.material.card.MaterialCardView
                                         android:layout_width="40dp"
                                         android:layout_height="40dp"
-                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardBackgroundColor="#22F59E0B"
                                         app:cardCornerRadius="12dp"
                                         app:cardElevation="0dp"
-                                        app:strokeWidth="0dp">
+                                        app:strokeColor="#44F59E0B"
+                                        app:strokeWidth="1dp">
 
                                         <ImageView
                                             android:layout_width="20dp"
@@ -1339,20 +1347,22 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="?attr/selectableItemBackground"
+                                    android:layout_margin="3dp"
+                                    android:background="@drawable/bg_glass_button"
                                     android:clickable="true"
                                     android:focusable="true"
                                     android:gravity="center"
                                     android:orientation="vertical"
-                                    android:paddingVertical="8dp">
+                                    android:paddingVertical="10dp">
 
                                     <com.google.android.material.card.MaterialCardView
                                         android:layout_width="40dp"
                                         android:layout_height="40dp"
-                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardBackgroundColor="#228B5CF6"
                                         app:cardCornerRadius="12dp"
                                         app:cardElevation="0dp"
-                                        app:strokeWidth="0dp">
+                                        app:strokeColor="#448B5CF6"
+                                        app:strokeWidth="1dp">
 
                                         <ImageView
                                             android:layout_width="20dp"
@@ -1384,20 +1394,22 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="?attr/selectableItemBackground"
+                                    android:layout_margin="3dp"
+                                    android:background="@drawable/bg_glass_button"
                                     android:clickable="true"
                                     android:focusable="true"
                                     android:gravity="center"
                                     android:orientation="vertical"
-                                    android:paddingVertical="8dp">
+                                    android:paddingVertical="10dp">
 
                                     <com.google.android.material.card.MaterialCardView
                                         android:layout_width="40dp"
                                         android:layout_height="40dp"
-                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardBackgroundColor="#2210B981"
                                         app:cardCornerRadius="12dp"
                                         app:cardElevation="0dp"
-                                        app:strokeWidth="0dp">
+                                        app:strokeColor="#4410B981"
+                                        app:strokeWidth="1dp">
 
                                         <ImageView
                                             android:layout_width="20dp"
@@ -1422,20 +1434,22 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="?attr/selectableItemBackground"
+                                    android:layout_margin="3dp"
+                                    android:background="@drawable/bg_glass_button"
                                     android:clickable="true"
                                     android:focusable="true"
                                     android:gravity="center"
                                     android:orientation="vertical"
-                                    android:paddingVertical="8dp">
+                                    android:paddingVertical="10dp">
 
                                     <com.google.android.material.card.MaterialCardView
                                         android:layout_width="40dp"
                                         android:layout_height="40dp"
-                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardBackgroundColor="#22EC4899"
                                         app:cardCornerRadius="12dp"
                                         app:cardElevation="0dp"
-                                        app:strokeWidth="0dp">
+                                        app:strokeColor="#44EC4899"
+                                        app:strokeWidth="1dp">
 
                                         <ImageView
                                             android:layout_width="20dp"
@@ -1460,20 +1474,22 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="?attr/selectableItemBackground"
+                                    android:layout_margin="3dp"
+                                    android:background="@drawable/bg_glass_button"
                                     android:clickable="true"
                                     android:focusable="true"
                                     android:gravity="center"
                                     android:orientation="vertical"
-                                    android:paddingVertical="8dp">
+                                    android:paddingVertical="10dp">
 
                                     <com.google.android.material.card.MaterialCardView
                                         android:layout_width="40dp"
                                         android:layout_height="40dp"
-                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardBackgroundColor="#2206B6D4"
                                         app:cardCornerRadius="12dp"
                                         app:cardElevation="0dp"
-                                        app:strokeWidth="0dp">
+                                        app:strokeColor="#4406B6D4"
+                                        app:strokeWidth="1dp">
 
                                         <ImageView
                                             android:layout_width="20dp"
@@ -1498,20 +1514,22 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="?attr/selectableItemBackground"
+                                    android:layout_margin="3dp"
+                                    android:background="@drawable/bg_glass_button"
                                     android:clickable="true"
                                     android:focusable="true"
                                     android:gravity="center"
                                     android:orientation="vertical"
-                                    android:paddingVertical="8dp">
+                                    android:paddingVertical="10dp">
 
                                     <com.google.android.material.card.MaterialCardView
                                         android:layout_width="40dp"
                                         android:layout_height="40dp"
-                                        app:cardBackgroundColor="@color/bg_subtle"
+                                        app:cardBackgroundColor="#22EF4444"
                                         app:cardCornerRadius="12dp"
                                         app:cardElevation="0dp"
-                                        app:strokeWidth="0dp">
+                                        app:strokeColor="#44EF4444"
+                                        app:strokeWidth="1dp">
 
                                         <ImageView
                                             android:layout_width="20dp"
@@ -1540,10 +1558,10 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
-                        app:cardBackgroundColor="@color/bg_surface"
-                        app:cardCornerRadius="16dp"
+                        app:cardBackgroundColor="#16FFFFFF"
+                        app:cardCornerRadius="20dp"
                         app:cardElevation="0dp"
-                        app:strokeColor="@color/border_subtle"
+                        app:strokeColor="#30FFFFFF"
                         app:strokeWidth="1dp">
 
                         <LinearLayout
@@ -1636,10 +1654,10 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
-                        app:cardBackgroundColor="@color/bg_surface"
-                        app:cardCornerRadius="16dp"
+                        app:cardBackgroundColor="#16FFFFFF"
+                        app:cardCornerRadius="20dp"
                         app:cardElevation="0dp"
-                        app:strokeColor="@color/border_subtle"
+                        app:strokeColor="#30FFFFFF"
                         app:strokeWidth="1dp">
 
                         <LinearLayout
