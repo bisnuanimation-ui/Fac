@@ -2528,12 +2528,13 @@ class MainActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         binding.tvVideoCount.setTextColor(theme.muted)
         binding.tvShuffleCount.setTextColor(theme.text)
 
-        val glassCardBg = if (theme.isLight) {
+        val isLightTheme = !hasPhoto && theme.id == "classic-light"
+        val glassCardBg = if (isLightTheme) {
             ColorUtils.setAlphaComponent(cardSurface, 228)
         } else {
             ColorUtils.setAlphaComponent(Color.WHITE, 22)
         }
-        val glassStroke = if (theme.isLight) {
+        val glassStroke = if (isLightTheme) {
             ColorUtils.setAlphaComponent(Color.BLACK, 26)
         } else {
             ColorUtils.setAlphaComponent(Color.WHITE, 48)
