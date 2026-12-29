@@ -340,18 +340,23 @@ object VideoDownloadEngine {
                 } else {
                     resolvedSpec.formatSelector
                 }
-                // For YouTube, let up-to-date yt-dlp 0.18.1 + QuickJS choose its best default client first,
-                // or use web_safari/ios/tv clients in fallback rotation.
+                // For YouTube without cookies, prefer android_vr,ios first (works on most carrier IPv4 phones
+                // without triggering web bot-checks). Avoid forcing GitHub ejs fetch on the first pass for speed.
+                val firstYtClient = when {
+                    !isYt -> null
+                    ytCookiesFile != null -> "mweb,web_safari"
+                    else -> "android_vr,ios"
+                }
                 val first = tryYtDlp(
                     tempDir,
                     resolvedSpec,
                     primarySelector,
                     onProgress,
-                    extraYouTubeClients = if (isYt && ytCookiesFile != null) "mweb,web_safari" else null,
+                    extraYouTubeClients = firstYtClient,
                     useAria2c = LocalDownloaderApp.isAria2cReady() && !isFb && !isYt,
                     cookiesFile = ytCookiesFile,
                     quickJsPath = qjsPath,
-                    useEjsRemote = isYt && qjsPath != null
+                    useEjsRemote = false
                 )
                 downloadedFile = first.file
                 lastError = first.errorSummary
@@ -391,7 +396,37 @@ object VideoDownloadEngine {
                     if (second.isNetworkError) sawNetworkDrop = true
                 }
 
-                // YouTube focused multi-client fallbacks (modern clients + IPv6 only if available + flexible bv*+ba/b selector)
+                // Fast native InnerTube rescue BEFORE hammering multiple yt-dlp clients (prevents IP rate-limit/bot escalation)
+                if (downloadedFile == null && isYt && isNetworkConnected(context)) {
+                    onProgress(14, "Trying direct YouTube stream...")
+                    val requestedHeight = Regex("""height<=(\d+)""").find(resolvedSpec.formatSelector)
+                        ?.groupValues?.get(1)?.toIntOrNull() ?: 720
+                    val directEarly = YouTubeInnerTubeExtractor.extractBestDirectStream(
+                        context = context,
+                        videoUrlOrId = resolvedUrl,
+                        isAudio = resolvedSpec.isAudio,
+                        targetHeight = requestedHeight
+                    )
+                    if (directEarly != null) {
+                        val directEarlyRes = downloadStreamResumableOrParallel(
+                            mediaUrl = directEarly.url,
+                            tempDir = tempDir,
+                            title = directEarly.title,
+                            onProgress = onProgress,
+                            referer = "https://www.youtube.com/",
+                            customUserAgent = directEarly.userAgent,
+                            forcedExt = directEarly.ext,
+                            knownTotalBytes = directEarly.contentLength
+                        )
+                        if (directEarlyRes.file != null) {
+                            downloadedFile = directEarlyRes.file
+                        } else if (lastError.isNullOrBlank()) {
+                            lastError = directEarlyRes.errorSummary
+                        }
+                    }
+                }
+
+                // YouTube focused multi-client fallbacks (android_vr always tried on IPv4 too, no unnecessary hammering on bot/429)
                 if (downloadedFile == null && isYt && isNetworkConnected(context)) {
                     val ytFallbackSelector = if (resolvedSpec.isAudio) "ba/b" else "bv*+ba/b"
                     val canUseIpv6 = hasUsableIpv6()
@@ -399,30 +434,30 @@ object VideoDownloadEngine {
                         buildList {
                             add(Triple("web_safari", null, ytCookiesFile))
                             add(Triple("tv", null, ytCookiesFile))
+                            add(Triple("android_vr", null, null))
                             if (canUseIpv6) {
                                 add(Triple("ios", "ipv6", null))
                                 add(Triple("android_vr", "ipv6", null))
-                                add(Triple(null, "ipv6", null))
                             }
                             add(Triple("ios", null, null))
                         }
                     } else {
                         buildList {
-                            add(Triple("ios,web_safari", null, null))
                             add(Triple("tv_simply", null, null))
+                            add(Triple("ios,web_safari", null, null))
+                            add(Triple("android_vr", null, null))
                             if (canUseIpv6) {
-                                add(Triple("web_safari", "ipv6", null))
                                 add(Triple("android_vr", "ipv6", null))
+                                add(Triple("web_safari", "ipv6", null))
                             }
                             add(Triple("tv", null, null))
-                            add(Triple("mweb", null, null))
                         }
                     }
-                    var consecutive429s = if (isRateLimitError(lastError)) 1 else 0
+                    var consecutiveBlocks = if (isRateLimitError(lastError)) 1 else 0
                     for ((client, ipMode, cookieForAttempt) in clientOrder) {
                         if (downloadedFile != null || !isNetworkConnected(context)) break
-                        if (consecutive429s >= 3) break
-                        try { Thread.sleep(700L) } catch (_: InterruptedException) { break }
+                        if (consecutiveBlocks >= 2) break
+                        try { Thread.sleep(650L) } catch (_: InterruptedException) { break }
                         val clientLabel = client ?: "default"
                         onProgress(16, "Fetching stream ($clientLabel)...")
                         val attempt = tryYtDlp(
@@ -434,7 +469,7 @@ object VideoDownloadEngine {
                             forceIpMode = ipMode,
                             cookiesFile = cookieForAttempt,
                             quickJsPath = qjsPath,
-                            useEjsRemote = qjsPath != null
+                            useEjsRemote = false
                         )
                         downloadedFile = attempt.file
                         val isIpv6Unreachable = ipMode == "ipv6" && isIpv6OnlyUnreachableError(attempt.errorSummary)
@@ -443,9 +478,9 @@ object VideoDownloadEngine {
                         }
                         if (attempt.isNetworkError && !isIpv6Unreachable) sawNetworkDrop = true
                         if (downloadedFile == null && isRateLimitError(attempt.errorSummary)) {
-                            consecutive429s++
+                            consecutiveBlocks++
                         } else if (downloadedFile == null && !isIpv6Unreachable) {
-                            consecutive429s = 0
+                            consecutiveBlocks = 0
                         }
                     }
                 }
@@ -1117,7 +1152,10 @@ object VideoDownloadEngine {
 
     private fun isRateLimitError(raw: String?): Boolean {
         val lower = raw.orEmpty().lowercase()
-        return lower.contains("429") || lower.contains("too many requests")
+        return lower.contains("429") ||
+            lower.contains("too many requests") ||
+            lower.contains("not a bot") ||
+            lower.contains("sign in to confirm")
     }
 
     private fun formatFriendlyError(raw: String?, isOnline: Boolean = true): String {
@@ -1127,14 +1165,14 @@ object VideoDownloadEngine {
             !isOnline || lower.contains("offline") ->
                 "Offline — progress saved! Reconnect internet to resume."
             lower.contains("429") || lower.contains("too many requests") ->
-                "YouTube rate-limited this IP (HTTP 429). Wait 1–2 min, switch Wi-Fi/Data, or sign in to YouTube in ME tab."
-            lower.contains("not a bot") ->
-                "YouTube needs verification on this IP. Tap Sign in YouTube or turn on WARP (1.1.1.1)."
+                "YouTube temporarily limited this network (429). Wait 1–2 min, switch Wi-Fi/Data, or sign in to YouTube in ME tab."
+            lower.contains("not a bot") || lower.contains("sign in to confirm") ->
+                "YouTube asked for account check on this phone's network. Open ME → Sign in to YouTube once, or switch Wi-Fi/Data."
             lower.contains("private") -> "This video is private or restricted."
             lower.contains("login") || lower.contains("sign in") ->
                 "This link requires login to access."
             lower.contains("requested format is not available") ->
-                "YouTube restricted formats on this IP. Try Sign in to YouTube (ME tab) or turn on WARP (1.1.1.1)."
+                "YouTube restricted formats on this network. Open ME → Sign in to YouTube once, or switch Wi-Fi/Data."
             lower.contains("no video formats found") ->
                 "No downloadable video formats found."
             lower.contains("http error 403") -> "Access blocked by site (HTTP 403)."

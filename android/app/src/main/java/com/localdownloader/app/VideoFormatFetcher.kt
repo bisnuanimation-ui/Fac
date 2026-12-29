@@ -197,10 +197,12 @@ object VideoFormatFetcher {
                     if (!qjsPath.isNullOrBlank()) {
                         addOption("--js-runtimes", "quickjs:$qjsPath")
                     }
-                    // Use modern client defaults so YouTube serves playable formats without forcing deprecated android_vr
+                    // Use modern mobile/VR clients so unauthenticated phones avoid web bot checks
                     if (ytCookiesTempCopy != null && ytCookiesTempCopy.exists()) {
                         addOption("--cookies", ytCookiesTempCopy.absolutePath)
                         addOption("--extractor-args", "youtube:player_client=mweb,web_safari")
+                    } else {
+                        addOption("--extractor-args", "youtube:player_client=android_vr,ios")
                     }
                 } else {
                     addOption("--user-agent", DESKTOP_UA)

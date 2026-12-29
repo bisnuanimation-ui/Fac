@@ -103,11 +103,12 @@ object YouTubeInnerTubeExtractor {
             ?: if (Regex("^[a-zA-Z0-9_-]{11}$").matches(videoUrlOrId.trim())) videoUrlOrId.trim() else return null
 
         val cookieHeader = buildYouTubeCookieHeader(context)
+        val visitorData = fetchOrGetVisitorData()
         var bestFallback: DirectStream? = null
 
         for (profile in PROFILES) {
             try {
-                val payload = fetchPlayerJson(videoId, profile, cookieHeader) ?: continue
+                val payload = fetchPlayerJson(videoId, profile, cookieHeader, visitorData) ?: continue
                 val status = payload.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
                 if (status != "OK" && payload.optJSONObject("streamingData") == null) continue
 
@@ -139,24 +140,70 @@ object YouTubeInnerTubeExtractor {
     fun fetchTitleOnly(context: Context, videoUrl: String): String? {
         val videoId = VideoFormatFetcher.extractYouTubeVideoId(videoUrl) ?: return null
         val cookieHeader = buildYouTubeCookieHeader(context)
+        val visitorData = fetchOrGetVisitorData()
         for (profile in PROFILES.take(3)) {
-            val payload = fetchPlayerJson(videoId, profile, cookieHeader) ?: continue
+            val payload = fetchPlayerJson(videoId, profile, cookieHeader, visitorData) ?: continue
             val title = payload.optJSONObject("videoDetails")?.optString("title")?.takeIf { it.isNotBlank() }
             if (title != null) return title
         }
         return null
     }
 
+    @Volatile
+    private var cachedVisitorData: String? = null
+    @Volatile
+    private var cachedVisitorDataAtMs: Long = 0L
+
+    private fun deviceRegion(): Pair<String, String> {
+        val loc = java.util.Locale.getDefault()
+        val hl = loc.language?.takeIf { it.length == 2 }?.lowercase(java.util.Locale.ROOT) ?: "en"
+        val gl = loc.country?.takeIf { it.length == 2 }?.uppercase(java.util.Locale.ROOT) ?: "US"
+        return hl to gl
+    }
+
+    private fun fetchOrGetVisitorData(): String? {
+        val now = System.currentTimeMillis()
+        val existing = cachedVisitorData
+        if (!existing.isNullOrBlank() && now - cachedVisitorDataAtMs < 30 * 60 * 1000L) {
+            return existing
+        }
+        return try {
+            val req = Request.Builder()
+                .url("https://www.youtube.com/sw.js_data")
+                .header("User-Agent", VideoFormatFetcher.DESKTOP_UA)
+                .header("Accept", "*/*")
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                val raw = res.body?.string().orEmpty()
+                val match = Regex("\"(Cgt[A-Za-z0-9_=%-]{12,})\"").find(raw)
+                val token = match?.groupValues?.get(1)
+                if (!token.isNullOrBlank()) {
+                    cachedVisitorData = token
+                    cachedVisitorDataAtMs = now
+                }
+                token
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun fetchPlayerJson(
         videoId: String,
         profile: ClientProfile,
-        cookieHeader: String?
+        cookieHeader: String?,
+        visitorData: String?
     ): JSONObject? {
+        val (hl, gl) = deviceRegion()
         val clientObj = JSONObject().apply {
             put("clientName", profile.name)
             put("clientVersion", profile.version)
-            put("hl", "en")
-            put("gl", "US")
+            put("hl", hl)
+            put("gl", gl)
+            if (!visitorData.isNullOrBlank()) {
+                put("visitorData", visitorData)
+            }
             profile.osName?.let { put("osName", it) }
             profile.osVersion?.let { put("osVersion", it) }
             profile.deviceModel?.let { put("deviceModel", it) }
@@ -179,11 +226,15 @@ object YouTubeInnerTubeExtractor {
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .header("Content-Type", "application/json")
             .header("User-Agent", profile.userAgent)
+            .header("Origin", "https://www.youtube.com")
             .header("X-YouTube-Client-Name", profile.clientIdHeader)
             .header("X-YouTube-Client-Version", profile.version)
             .header("Accept", "application/json")
-            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Accept-Language", "$hl-$gl,$hl;q=0.9,en;q=0.8")
 
+        if (!visitorData.isNullOrBlank()) {
+            reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+        }
         if (profile.includeCookies && !cookieHeader.isNullOrBlank()) {
             reqBuilder.header("Cookie", cookieHeader)
         }
